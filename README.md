@@ -12,7 +12,7 @@ An approved tool call can be changed in flight, retried after a timeout, or deli
 - An operator can revoke an unused grant. Revocation cannot undo a call already reserved or dispatched.
 - Authenticated invocation denials are recorded with bounded reasons, without raw arguments or bearer tokens. A read-only ledger inspector checks the record chain and state transitions. An independently retained byte-prefix checkpoint detects changes to that prefix.
 
-This is a local, single-writer release for Linux. It is not a multi-tenant security service, an MCP server, or a claim of exactly-once remote execution. The target must be trusted, must enforce its own permissions, and must not be accessible around the gateway if those permissions depend on Proofgate.
+This is a local, single-writer release for Linux. It is not a multi-tenant security service, a generic MCP-server proxy, or a claim of exactly-once remote execution. The local MCP stdio adapter exposes only approved execution and read-only status. The target must be trusted, must enforce its own permissions, and must not be accessible around the gateway if those permissions depend on Proofgate.
 
 ## Run the actual fault test
 
@@ -66,7 +66,7 @@ curl -sS http://127.0.0.1:8080/v1/grants \
   -d '{"actor":"alice","tool":"write","args":{"value":1},"ttl_seconds":600}'
 ```
 
-The response contains an opaque `grant`. Provide only that grant and the agent credential to the approved caller. Do not give the agent the operator credential.
+The response contains an opaque `grant`. Provide that grant to the approved caller and configure its agent credential outside the model. Do not give the agent the operator credential.
 
 ```sh
 curl -sS http://127.0.0.1:8080/v1/invoke \
@@ -78,6 +78,26 @@ curl -sS http://127.0.0.1:8080/v1/invoke \
 The first acknowledged invocation returns its HTTP status, response SHA-256 and base64-encoded response bytes. Repeats return the persisted status and digest, not the response body. The ledger does not store raw arguments, results, or grant credentials. An operator can inspect and revoke an unused grant with `POST /v1/revoke` and body `{"grant":"<grant>"}`.
 
 Use exactly the approved JSON representation. Insignificant whitespace is ignored; object order and number spelling are significant. Duplicate object keys are rejected.
+
+## Connect a local MCP client
+
+Run the gateway separately. Launch this stdio server from an MCP client's local MCP server configuration:
+
+```sh
+PROOFGATE_AGENT_TOKEN="$PG_ALICE" ./proofgate mcp --gateway http://127.0.0.1:8080
+```
+
+Configure the environment variable in your client, not in a prompt. The adapter never exposes the operator methods. It offers two tools:
+- `proofgate_invoke`: pass the approved tool name, operator-issued grant, and `args_json` string (the exact approved JSON). The adapter preserves JSON representation rather than reserializing object keys.
+- `proofgate_status`: inspect an existing grant with no dispatch. After a timeout use status, not a new approval. An unknown outcome requires reconciliation with the target.
+
+The official Go MCP SDK client test starts the stdio server in a separate process and uses real tool discovery/calls through an authenticated gateway to an independent HTTP target. It checks that a different actor cannot look up or use the grant, status never dispatches, mutated arguments are denied, a retry cannot add an effect, and a lost reply returns unknown.
+
+```sh
+PROOFGATE_TEST_BINARY="$PWD/proofgate" go test -count=1 ./internal/mcpadapter -run TestOfficialMCPClientApprovalAndReadOnlyStatus
+```
+
+No claim of verified compatibility with any particular hosted assistant. The protocol integration uses the [official Go SDK](https://github.com/modelcontextprotocol/go-sdk) pinned in go.mod.
 
 ## Inspect evidence
 
@@ -96,4 +116,4 @@ Verification checks the anchored prefix, not its appended suffix. Run `inspect` 
 
 The gateway binds credentials to actors and rejects caller-supplied actor identity. It accepts only explicit loopback listener addresses; targets use HTTPS or loopback HTTP, with redirects disabled. It does not provide TLS, an identity provider, a sandbox, a live policy editor, rate limiting, or a multi-process database. It fails closed on incomplete records rather than silently repairing a security ledger. Back up the ledger independently.
 
-Next: explicit reconciliation receipts, evidence reports and MCP transport. Each addition needs a real pass/fail test at its boundary.
+Next: agent-originated approval requests, independently signed reconciliation receipts, evidence reports, and a broader MCP transport adapter. Each addition needs a real pass/fail test at its boundary.

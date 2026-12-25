@@ -158,5 +158,25 @@ func (g *Gateway) Handler(c Credentials) (http.Handler, error) {
 		}
 		write(w, result)
 	})
+	m.HandleFunc("POST /v1/status", func(w http.ResponseWriter, r *http.Request) {
+		actor := actors[hash(r)]
+		if actor == "" {
+			unauthorized(w)
+			return
+		}
+		var in struct {
+			Grant string `json:"grant"`
+		}
+		if !read(w, r, &in) {
+			return
+		}
+		result, err := g.Status(actor, in.Grant)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		write(w, result)
+	})
+
 	return m, nil
 }
