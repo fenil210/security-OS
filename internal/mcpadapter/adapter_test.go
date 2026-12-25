@@ -3,6 +3,9 @@ package mcpadapter
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/fenil210/security-OS/internal/gateway"
 	"github.com/fenil210/security-OS/internal/testkit/witness"
+	"github.com/fenil210/security-OS/receipt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -37,13 +41,31 @@ func TestMCPStdioChild(t *testing.T) {
 
 func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 	ledger := witness.NewLedger(false)
+	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := make(chan receipt.Signed, 1)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("lost") == "1" {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
 			rec := httptest.NewRecorder()
 			ledger.ServeHTTP(rec, r)
 			if rec.Code != 200 {
 				t.Errorf("lost target status: %d", rec.Code)
+				return
 			}
+			sig, err := receipt.Sign(private, receipt.Statement{OperationID: r.Header.Get("Proofgate-Operation-ID"), ArgsSHA256: receipt.SHA256(body), PolicySHA256: r.Header.Get("Proofgate-Policy-SHA256"), Outcome: receipt.Applied, EvidenceSHA256: receipt.SHA256(rec.Body.Bytes()), ObservedAtUnixNano: time.Now().UnixNano()})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			signed <- sig
 			panic(http.ErrAbortHandler)
 		}
 		ledger.ServeHTTP(w, r)
@@ -57,7 +79,9 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 	policy := func(url string) gateway.Policy {
 		return gateway.Policy{URL: url, Actors: []string{"alice", "bob"}, MaxTTLSeconds: 3600, MaxArgumentBytes: 4096}
 	}
-	g, err := gateway.New(store, map[string]gateway.Policy{"write": policy(target.URL + "/effect"), "lost": policy(target.URL + "/effect?lost=1")}, bytes.Repeat([]byte{5}, 32))
+	lostPolicy := policy(target.URL + "/effect?lost=1")
+	lostPolicy.ReceiptPublicKey = base64.StdEncoding.EncodeToString(pub)
+	g, err := gateway.New(store, map[string]gateway.Policy{"write": policy(target.URL + "/effect"), "lost": lostPolicy}, bytes.Repeat([]byte{5}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,6 +283,41 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 	if s := parseStatus(call(a, "proofgate_status", StatusInput{Grant: lostToken}, false)); s.State != gateway.Unknown || s.Eligible {
 		t.Fatalf("unknown status=%+v", s)
 	}
+	var signedReceipt receipt.Signed
+	select {
+	case signedReceipt = <-signed:
+	case <-time.After(time.Second):
+		t.Fatal("independent receipt missing")
+	}
+	if code, _ := operatorRequest("POST", "/v1/reconcile", alice, signedReceipt); code != 401 {
+		t.Fatalf("agent reconciled without operator: %d", code)
+	}
+	if binary := os.Getenv("PROOFGATE_TEST_BINARY"); binary != "" {
+		path := filepath.Join(t.TempDir(), "receipt.json")
+		data, err := json.Marshal(signedReceipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(binary, "reconcile", "--gateway", server.URL, "--receipt", path)
+		cmd.Env = append(os.Environ(), "PROOFGATE_ADMIN_TOKEN="+admin)
+		cmd.Stdin = strings.NewReader("reconcile\n")
+		if result, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("operator reconcile: %v %s", err, result)
+		}
+	} else if code, _ := operatorRequest("POST", "/v1/reconcile", admin, signedReceipt); code != 200 {
+		t.Fatalf("operator reconcile: %d", code)
+	}
+	if s := parseStatus(call(a, "proofgate_status", StatusInput{Grant: lostToken}, false)); s.State != gateway.ReconciledApplied || s.Eligible || s.ReceiptHash != receipt.Digest(signedReceipt) {
+		t.Fatalf("reconciled status=%+v", s)
+	}
+	out = parseResult(call(a, "proofgate_invoke", InvokeInput{Tool: "lost", Grant: lostToken, ArgsJSON: string(lost)}, false))
+	if out.State != gateway.ReconciledApplied || !out.Duplicate || out.ReceiptHash == "" {
+		t.Fatalf("reconciled retry=%+v", out)
+	}
+
 	if got := ledger.Snapshot(); len(got) != 2 || got[0].OperationID != "mcp<sample>" || got[1].OperationID != "lost" {
 		t.Fatalf("independent target effects=%v", got)
 	}

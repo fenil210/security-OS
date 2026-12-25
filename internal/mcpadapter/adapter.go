@@ -47,6 +47,8 @@ type InvokeOutput struct {
 	ResponseText   string `json:"response_text,omitempty"`
 	ResponseBase64 string `json:"response_base64,omitempty"`
 	Note           string `json:"note,omitempty"`
+	OperationID    string `json:"operation_id,omitempty"`
+	ReceiptHash    string `json:"receipt_sha256,omitempty"`
 }
 
 func New(base, token string) (*mcp.Server, error) {
@@ -123,7 +125,7 @@ func (a *adapter) invoke(ctx context.Context, _ *mcp.CallToolRequest, in InvokeI
 	if code != 200 {
 		return nil, InvokeOutput{}, fmt.Errorf("gateway rejected invocation (HTTP %d)", code)
 	}
-	out := InvokeOutput{State: result.State, Duplicate: result.Duplicate, HTTPStatus: result.HTTPStatus, ResponseHash: result.ResponseHash}
+	out := InvokeOutput{State: result.State, Duplicate: result.Duplicate, HTTPStatus: result.HTTPStatus, ResponseHash: result.ResponseHash, OperationID: result.OperationID, ReceiptHash: result.ReceiptHash}
 	switch result.State {
 	case gateway.Acknowledged:
 		if utf8.Valid(result.Response) {
@@ -138,6 +140,10 @@ func (a *adapter) invoke(ctx context.Context, _ *mcp.CallToolRequest, in InvokeI
 		out.Note = "Invocation is already reserved; poll proofgate_status."
 	case gateway.Unknown:
 		out.Note = "Outcome cannot be established; reconcile with the target before issuing another grant."
+	case gateway.ReconciledApplied:
+		out.Note = "Operator accepted a verified target statement that the operation was applied. No execution repeated."
+	case gateway.ReconciledNotApplied:
+		out.Note = "Operator accepted a verified target statement that the operation was not applied. This grant cannot be reused; any new attempt needs fresh operator approval."
 	default:
 		return nil, InvokeOutput{State: gateway.Unknown, Note: "Unexpected gateway state; inspect the grant."}, nil
 	}

@@ -35,6 +35,8 @@ type Result struct {
 	HTTPStatus   int    `json:"http_status,omitempty"`
 	ResponseHash string `json:"response_sha256,omitempty"`
 	Response     []byte `json:"response,omitempty"`
+	OperationID  string `json:"operation_id,omitempty"`
+	ReceiptHash  string `json:"receipt_sha256,omitempty"`
 	Duplicate    bool   `json:"duplicate"`
 }
 
@@ -145,7 +147,7 @@ func (g *Gateway) Issue(actor, tool string, args json.RawMessage, ttl time.Durat
 		return "", err
 	}
 	raw := hex.EncodeToString(token[:])
-	grant := Grant{Actor: actor, Tool: tool, ArgsHash: digest(b), PolicyHash: policy.hash, ExpiresAt: g.now().Add(ttl).UnixNano(), State: Available}
+	grant := Grant{Actor: actor, Tool: tool, ArgsHash: digest(b), PolicyHash: policy.hash, ReceiptPublicKey: policy.ReceiptPublicKey, ExpiresAt: g.now().Add(ttl).UnixNano(), State: Available}
 	g.store.mu.Lock()
 	defer g.store.mu.Unlock()
 	if err = g.store.append("issue", digest([]byte(raw)), grant); err != nil {
@@ -217,7 +219,7 @@ func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args js
 	}
 	if a.State != Available {
 		s.mu.Unlock()
-		return Result{State: a.State, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, Duplicate: true}, nil
+		return resultFor(a, true, nil), nil
 	}
 	if g.now().UnixNano() >= a.ExpiresAt {
 		err = s.reject(actor, tool, token, DeniedExpired)
@@ -225,11 +227,23 @@ func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args js
 		return Result{}, err
 	}
 	a.State = Reserved
+	if a.ReceiptPublicKey != "" {
+		var id [32]byte
+		if _, err = rand.Read(id[:]); err != nil {
+			s.mu.Unlock()
+			return Result{}, err
+		}
+		a.OperationID = hex.EncodeToString(id[:])
+	}
 	if err = s.append("reserve", key, a); err != nil {
 		s.mu.Unlock()
 		return Result{}, err
 	}
 	s.mu.Unlock()
+	if a.ReceiptPublicKey != "" {
+		req.Header.Set("Proofgate-Operation-ID", a.OperationID)
+		req.Header.Set("Proofgate-Policy-SHA256", a.PolicyHash)
+	}
 	a.State = Unknown
 	var response []byte
 	resp, callErr := g.client.Do(req)
@@ -250,7 +264,7 @@ func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args js
 	if err = s.append("finish", key, a); err != nil {
 		return Result{State: Unknown}, err
 	}
-	return Result{State: a.State, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, Response: response}, nil
+	return resultFor(a, false, response), nil
 }
 
 func (g *Gateway) reject(actor, tool, token string, reason DenialReason) error {
@@ -267,6 +281,8 @@ type GrantStatus struct {
 	Eligible     bool   `json:"eligible"`
 	HTTPStatus   int    `json:"http_status,omitempty"`
 	ResponseHash string `json:"response_sha256,omitempty"`
+	OperationID  string `json:"operation_id,omitempty"`
+	ReceiptHash  string `json:"receipt_sha256,omitempty"`
 }
 
 func (g *Gateway) Status(actor, token string) (GrantStatus, error) {
@@ -282,5 +298,13 @@ func (g *Gateway) Status(actor, token string) (GrantStatus, error) {
 	}
 	p, ok := g.policies[a.Tool]
 	eligible := a.State == Available && ok && p.hash == a.PolicyHash && g.now().UnixNano() < a.ExpiresAt
-	return GrantStatus{State: a.State, ExpiresAt: a.ExpiresAt, Eligible: eligible, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash}, nil
+	out := GrantStatus{State: a.State, ExpiresAt: a.ExpiresAt, Eligible: eligible, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, ReceiptHash: a.ReceiptHash}
+	out.OperationID = a.OperationID
+	return out, nil
+}
+
+func resultFor(a Grant, duplicate bool, response []byte) Result {
+	out := Result{State: a.State, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, Response: response, Duplicate: duplicate, ReceiptHash: a.ReceiptHash}
+	out.OperationID = a.OperationID
+	return out
 }

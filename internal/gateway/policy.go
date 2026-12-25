@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fenil210/security-OS/receipt"
 	"net"
 	"net/url"
 	"slices"
@@ -16,6 +17,7 @@ type Policy struct {
 	Actors           []string `json:"actors"`
 	MaxTTLSeconds    int64    `json:"max_ttl_seconds"`
 	MaxArgumentBytes int      `json:"max_argument_bytes"`
+	ReceiptPublicKey string   `json:"receipt_public_key,omitempty"`
 }
 
 type toolPolicy struct {
@@ -41,6 +43,11 @@ func compilePolicies(policies map[string]Policy) (map[string]toolPolicy, error) 
 		}
 		if len(p.Actors) == 0 || p.MaxTTLSeconds <= 0 || p.MaxTTLSeconds > 86400 || p.MaxArgumentBytes <= 0 || p.MaxArgumentBytes > maxBody {
 			return nil, fmt.Errorf("invalid limits or missing actors for tool %q", name)
+		}
+		if p.ReceiptPublicKey != "" {
+			if _, err := receipt.PublicKey(p.ReceiptPublicKey); err != nil {
+				return nil, fmt.Errorf("invalid receipt public key for tool %q", name)
+			}
 		}
 		p.URL = u.String()
 		p.Actors = slices.Clone(p.Actors)

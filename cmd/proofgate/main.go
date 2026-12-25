@@ -29,12 +29,12 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: proofgate serve|mcp|requests|approve|reject|inspect|anchor|verify-anchor")
+		return errors.New("usage: proofgate serve|mcp|requests|approve|reject|reconcile|inspect|anchor|verify-anchor")
 	}
 	switch args[0] {
 	case "serve":
 		return serve(args[1:])
-	case "requests", "approve", "reject":
+	case "requests", "approve", "reject", "reconcile":
 		return operatorCommand(args[0], args[1:])
 	case "mcp":
 		flags := flag.NewFlagSet("mcp", flag.ContinueOnError)

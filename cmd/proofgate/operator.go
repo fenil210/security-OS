@@ -17,12 +17,14 @@ import (
 	"time"
 
 	"github.com/fenil210/security-OS/internal/gateway"
+	"github.com/fenil210/security-OS/receipt"
 )
 
 func operatorCommand(command string, args []string) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	base := flags.String("gateway", "http://127.0.0.1:8080", "running loopback gateway origin")
 	id := flags.String("request-id", "", "request identifier")
+	receiptPath := flags.String("receipt", "", "target-signed receipt JSON file")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -70,6 +72,40 @@ func operatorCommand(command string, args []string) error {
 		}
 		return json.Unmarshal(raw, out)
 	}
+	confirm := func(v any) error {
+		view, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, string(view))
+		fmt.Fprintf(os.Stderr, "Type %s to confirm this exact statement: ", command)
+		answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil || strings.TrimSpace(answer) != command {
+			return errors.New("decision cancelled")
+		}
+		return nil
+	}
+	if command == "reconcile" {
+		if *receiptPath == "" {
+			return errors.New("--receipt is required")
+		}
+		var r receipt.Signed
+		if err := readJSON(*receiptPath, &r); err != nil {
+			return err
+		}
+		if err := confirm(r); err != nil {
+			return err
+		}
+		var result struct {
+			State       gateway.State `json:"state"`
+			ReceiptHash string        `json:"receipt_sha256"`
+		}
+		if err := request("POST", "/v1/reconcile", r, &result); err != nil {
+			return err
+		}
+		return output(result)
+	}
+
 	var requests []gateway.RequestView
 	if err = request("GET", "/v1/requests", nil, &requests); err != nil {
 		return err
@@ -93,17 +129,8 @@ func operatorCommand(command string, args []string) error {
 	if command == "approve" && !selected.CanApprove {
 		return errors.New("request cannot be approved under current policy")
 	}
-	// Encode the untrusted request text as JSON when displaying it; do not
-	// interpret escape/control characters as terminal instructions.
-	view, err := json.MarshalIndent(selected, "", "  ")
-	if err != nil {
+	if err = confirm(selected); err != nil {
 		return err
-	}
-	fmt.Fprintln(os.Stderr, string(view))
-	fmt.Fprintf(os.Stderr, "Type %s to confirm this exact request: ", command)
-	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil || strings.TrimSpace(answer) != command {
-		return errors.New("decision cancelled")
 	}
 	var result struct {
 		State gateway.State `json:"state"`
