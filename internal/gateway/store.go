@@ -117,7 +117,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("sync ledger directory: %w", err)
 	}
 	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal), operations: make(map[string]string)}
-	if err = s.replay(); err != nil {
+	if err = s.replay(nil); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -134,7 +134,7 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) replay() error {
+func (s *Store) replay(visit func(record) error) error {
 	info, err := s.file.Stat()
 	if err != nil {
 		return err
@@ -166,6 +166,11 @@ func (s *Store) replay() error {
 			return fmt.Errorf("invalid ledger transition: %w", err)
 		}
 		s.apply(r)
+		if visit != nil {
+			if err = visit(r); err != nil {
+				return err
+			}
+		}
 	}
 	return scan.Err()
 }
@@ -391,6 +396,10 @@ type Report struct {
 
 // Inspect does not create or repair the ledger. Stop the writer first.
 func Inspect(path string) (Report, error) {
+	return inspect(path, nil)
+}
+
+func inspect(path string, visit func(record) error) (Report, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Report{}, err
@@ -400,7 +409,7 @@ func Inspect(path string) (Report, error) {
 		return Report{}, fmt.Errorf("stop the gateway before inspection: %w", err)
 	}
 	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal), operations: make(map[string]string)}
-	if err = s.replay(); err != nil {
+	if err = s.replay(visit); err != nil {
 		return Report{}, err
 	}
 	out := Report{Records: s.seq, Head: s.head, Grants: make(map[State]int), Denials: s.denials}

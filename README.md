@@ -32,6 +32,26 @@ go vet ./...
 go test -race ./...
 ```
 
+## Inspect a run
+
+Stop the writing gateway and create an offline inspection report:
+
+```sh
+umask 077
+./proofgate report --ledger events.ndjson > inspection.html
+./proofgate report --ledger events.ndjson --format json > inspection.json
+```
+
+The reports validate the ledger chain and state transitions before emitting anything. They show chronological events, grant states, denials and evidence digests, without raw arguments, sealed proposals, response bodies or credentials. The HTML requires no server, scripts or network. Keep reports private: actor names and hashes are still metadata. Reports are bounded at 10,000 events and reject larger ledgers rather than hiding records; use `inspect` for aggregate counts. A chain check alone does not prove the ledger was not rewritten, so keep and verify the independent checkpoint.
+
+Generate example reports from the actual local process-crash test, not hand-written fixtures:
+
+```sh
+python3 scripts/e2e.py ./proofgate --report-dir demo-output
+```
+
+Open `demo-output/inspection.html`. The output directory must not exist.
+
 ## Use your own tool
 
 Create a local operator configuration `proofgate.json`. Targets are fixed in this file, not supplied by agents. This example expects a tool listening on another local port and accepting POST requests with JSON bodies.

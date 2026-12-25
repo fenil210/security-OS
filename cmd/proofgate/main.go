@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/fenil210/security-OS/internal/checkpoint"
+	"github.com/fenil210/security-OS/internal/evidence"
 	"github.com/fenil210/security-OS/internal/gateway"
 	"github.com/fenil210/security-OS/internal/mcpadapter"
 )
@@ -29,7 +30,7 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: proofgate serve|mcp|requests|approve|reject|reconcile|inspect|anchor|verify-anchor")
+		return errors.New("usage: proofgate serve|mcp|requests|approve|reject|reconcile|inspect|report|anchor|verify-anchor")
 	}
 	switch args[0] {
 	case "serve":
@@ -48,6 +49,24 @@ func run(args []string) error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return mcpadapter.Run(ctx, *base, os.Getenv("PROOFGATE_AGENT_TOKEN"))
+	case "report":
+		flags := flag.NewFlagSet("report", flag.ContinueOnError)
+		path := flags.String("ledger", "proofgate.ndjson", "ledger file")
+		format := flags.String("format", "html", "html or json")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || (*format != "html" && *format != "json") {
+			return errors.New("report requires html or json format")
+		}
+		r, err := gateway.InspectTimeline(*path)
+		if err != nil {
+			return err
+		}
+		if *format == "json" {
+			return output(r)
+		}
+		return evidence.WriteHTML(os.Stdout, r)
 	case "inspect", "anchor", "verify-anchor":
 		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		path := flags.String("ledger", "proofgate.ndjson", "ledger file")

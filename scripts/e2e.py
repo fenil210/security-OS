@@ -4,6 +4,7 @@
 No external services, credentials, or real side effects. The crash is placed
 after the target commits but before it returns a response, without sleeps.
 """
+import argparse
 import concurrent.futures
 import http.client
 import http.server
@@ -50,7 +51,7 @@ class Witness(http.server.BaseHTTPRequestHandler):
             pass
 
 
-def main(binary):
+def main(binary, report_dir=None):
     binary = str(Path(binary).resolve())
     target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Witness)
     thread = threading.Thread(target=target.serve_forever, daemon=True)
@@ -189,6 +190,19 @@ def main(binary):
             assert report["grants_by_state"] == {"acknowledged":2,"unknown":1}, report
             assert report["denials_by_reason"] == {"binding_mismatch":2}, report
             assert json.loads(cmd("verify-anchor", "--ledger", str(ledger), "--anchor", str(anchor_path)))["anchored_prefix"] == "verified"
+            timeline_text = cmd("report", "--ledger", str(ledger), "--format", "json")
+            timeline = json.loads(timeline_text)
+            assert timeline["summary"] == report
+            assert [e["sequence"] for e in timeline["events"]] == list(range(1, report["records"] + 1))
+            assert timeline["events"][-1]["state"] == "unknown"
+            html = cmd("report", "--ledger", str(ledger))
+            assert "Chain and transitions verified" in html and "binding_mismatch" in html and "unknown" in html
+            assert all(secret not in timeline_text and secret not in html for secret in
+                       (admin,alice,bob,request_key,target_key,payload["grant"],proposal_id,"private-pending-marker"))
+            if report_dir is not None:
+                report_dir.mkdir(parents=True)
+                (report_dir / "inspection.json").write_text(timeline_text)
+                (report_dir / "inspection.html").write_text(html)
             data = ledger.read_bytes()
             assert all(secret.encode() not in data for secret in (admin,alice,bob,request_key,target_key,payload["grant"],"private-pending-marker"))
             corrupt = root / "truncated.ndjson"
@@ -196,7 +210,10 @@ def main(binary):
             rejected = subprocess.run([binary,"verify-anchor","--ledger",str(corrupt),"--anchor",str(anchor_path)],
                                       capture_output=True)
             assert rejected.returncode != 0
-            print("PASS: direct target authentication and credential isolation; actor and argument binding; concurrent retry; encrypted proposal survives restart and operator confirms exact request; actual process kill after independent target commit; restart preserves unknown; no repeat effect; prefix checkpoint and truncation rejection")
+            rejected_report = subprocess.run([binary,"report","--ledger",str(corrupt)],
+                                             capture_output=True)
+            assert rejected_report.returncode != 0 and not rejected_report.stdout
+            print("PASS: direct target authentication and credential isolation; actor and argument binding; concurrent retry; encrypted proposal survives restart and operator confirms exact request; actual process kill after independent target commit; restart preserves unknown; no repeat effect; prefix checkpoint, verified HTML/JSON inspection, and truncation rejection")
             print(json.dumps(report, indent=2))
     finally:
         Witness.release.set()
@@ -208,6 +225,8 @@ def main(binary):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: python3 scripts/e2e.py ./proofgate")
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("--report-dir", type=Path, help="new directory for generated HTML and JSON inspection")
+    args = parser.parse_args()
+    main(args.binary, args.report_dir)
