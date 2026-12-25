@@ -1,0 +1,184 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/fenil210/security-OS/internal/checkpoint"
+	"github.com/fenil210/security-OS/internal/gateway"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+func run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: proofgate serve|inspect|anchor|verify-anchor")
+	}
+	switch args[0] {
+	case "serve":
+		return serve(args[1:])
+	case "inspect", "anchor", "verify-anchor":
+		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+		path := flags.String("ledger", "proofgate.ndjson", "ledger file")
+		anchorPath := flags.String("anchor", "", "independently retained checkpoint file")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("unexpected positional arguments")
+		}
+		if args[0] == "inspect" {
+			r, err := gateway.Inspect(*path)
+			if err != nil {
+				return err
+			}
+			return output(r)
+		}
+		// Only read committed, stable files. Acquire a shared lock so a live
+		// gateway cannot append while the anchor is captured or checked.
+		f, err := os.Open(*path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+			return errors.New("stop gateway before checkpoint operations")
+		}
+		if args[0] == "anchor" {
+			a, err := checkpoint.Capture(f)
+			if err != nil {
+				return err
+			}
+			return output(a)
+		}
+		if *anchorPath == "" {
+			return errors.New("--anchor is required")
+		}
+		var a checkpoint.Anchor
+		if err = readJSON(*anchorPath, &a); err != nil {
+			return err
+		}
+		if err = a.VerifyPrefix(f); err != nil {
+			return err
+		}
+		return output(map[string]string{"anchored_prefix": "verified", "appended_records": "not checked"})
+	default:
+		return fmt.Errorf("unknown command %q", args[0])
+	}
+}
+func output(v any) error {
+	e := json.NewEncoder(os.Stdout)
+	e.SetIndent("", "  ")
+	return e.Encode(v)
+}
+func readJSON(path string, v any) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > 1<<20 {
+		return errors.New("configuration exceeds 1 MiB")
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err = d.Decode(v); err != nil {
+		return err
+	}
+	if err = d.Decode(new(any)); err != io.EOF {
+		return errors.New("invalid trailing data")
+	}
+	return nil
+}
+
+type config struct {
+	AdminTokenEnv  string                    `json:"admin_token_env"`
+	AgentTokenEnvs map[string]string         `json:"agent_token_envs"`
+	Tools          map[string]gateway.Policy `json:"tools"`
+}
+
+func serve(args []string) error {
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	ledger := flags.String("ledger", "proofgate.ndjson", "ledger file")
+	cfgPath := flags.String("config", "proofgate.json", "operator configuration")
+	addr := flags.String("listen", "127.0.0.1:8080", "loopback listen address")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected positional arguments")
+	}
+	host, _, err := net.SplitHostPort(*addr)
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return errors.New("local release accepts only explicit loopback addresses")
+	}
+	var cfg config
+	if err = readJSON(*cfgPath, &cfg); err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	c := gateway.Credentials{Admin: os.Getenv(cfg.AdminTokenEnv), Agents: make(map[string]string)}
+	for actor, env := range cfg.AgentTokenEnvs {
+		c.Agents[actor] = os.Getenv(env)
+	}
+	s, err := gateway.Open(*ledger)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	g, err := gateway.New(s, cfg.Tools)
+	if err != nil {
+		return err
+	}
+	h, err := g.Handler(c)
+	if err != nil {
+		return err
+	}
+	l, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	server := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(l) }()
+	fmt.Fprintln(os.Stderr, "Proofgate listening on", l.Addr())
+	select {
+	case err = <-done:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err = server.Shutdown(shutdown)
+		if err != nil {
+			_ = server.Close()
+		}
+		return err
+	}
+}

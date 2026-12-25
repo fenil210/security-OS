@@ -1,0 +1,162 @@
+package gateway
+
+import (
+	"bytes"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type Credentials struct {
+	Admin string
+	// Agents map authenticated actor identities to distinct bearer tokens.
+	Agents map[string]string
+}
+
+// Handler separates operator approval authority from authenticated agent
+// execution. Token values are never persisted in the gateway ledger.
+func (g *Gateway) Handler(c Credentials) (http.Handler, error) {
+	if len(c.Admin) < 32 || len(c.Agents) == 0 {
+		return nil, errors.New("admin and agent tokens of at least 32 characters required")
+	}
+	adminHash := digest([]byte(c.Admin))
+	actors := make(map[string]string, len(c.Agents))
+	actorSet := make(map[string]struct{}, len(c.Agents))
+	for actor, token := range c.Agents {
+		if actor == "" || len(actor) > 256 || len(token) < 32 {
+			return nil, errors.New("invalid actor or token")
+		}
+		h := digest([]byte(token))
+		if h == adminHash || actors[h] != "" {
+			return nil, errors.New("admin and agent tokens must be distinct")
+		}
+		actors[h] = actor
+		actorSet[actor] = struct{}{}
+	}
+	read := func(w http.ResponseWriter, r *http.Request, dst any) bool {
+		r.Body = http.MaxBytesReader(w, r.Body, 128*1024)
+		defer r.Body.Close()
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "invalid request", 400)
+			return false
+		}
+		normalized, err := normalizeJSON(raw, 128*1024)
+		if err != nil {
+			http.Error(w, "invalid request", 400)
+			return false
+		}
+		d := json.NewDecoder(bytes.NewReader(normalized))
+		d.DisallowUnknownFields()
+		if err := d.Decode(dst); err != nil {
+			http.Error(w, "invalid request", 400)
+			return false
+		}
+		if err := d.Decode(new(any)); err != io.EOF {
+			http.Error(w, "invalid trailing data", 400)
+			return false
+		}
+		return true
+	}
+	write := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	unauthorized := func(w http.ResponseWriter) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "unauthorized", 401)
+	}
+	hash := func(r *http.Request) string {
+		a := r.Header.Get("Authorization")
+		if !strings.HasPrefix(a, "Bearer ") {
+			return ""
+		}
+		return digest([]byte(strings.TrimPrefix(a, "Bearer ")))
+	}
+	admin := func(r *http.Request) bool { return subtle.ConstantTimeCompare([]byte(hash(r)), []byte(adminHash)) == 1 }
+	fail := func(w http.ResponseWriter, err error) {
+		if errors.Is(err, ErrDenied) {
+			http.Error(w, "grant denied", 403)
+		} else {
+			http.Error(w, "ledger or gateway unavailable", 503)
+		}
+	}
+	m := http.NewServeMux()
+	m.HandleFunc("POST /v1/grants", func(w http.ResponseWriter, r *http.Request) {
+		if !admin(r) {
+			unauthorized(w)
+			return
+		}
+		var in struct {
+			Actor      string          `json:"actor"`
+			Tool       string          `json:"tool"`
+			Args       json.RawMessage `json:"args"`
+			TTLSeconds int64           `json:"ttl_seconds"`
+		}
+		if !read(w, r, &in) {
+			return
+		}
+		if in.TTLSeconds <= 0 || in.TTLSeconds > 86400 {
+			http.Error(w, "ttl_seconds must be 1–86400", 400)
+			return
+		}
+		if _, known := actorSet[in.Actor]; !known {
+			http.Error(w, "unknown actor", 400)
+			return
+		}
+		token, err := g.Issue(in.Actor, in.Tool, in.Args, time.Duration(in.TTLSeconds)*time.Second)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		write(w, struct {
+			Grant string `json:"grant"`
+		}{token})
+	})
+	m.HandleFunc("POST /v1/revoke", func(w http.ResponseWriter, r *http.Request) {
+		if !admin(r) {
+			unauthorized(w)
+			return
+		}
+		var in struct {
+			Grant string `json:"grant"`
+		}
+		if !read(w, r, &in) {
+			return
+		}
+		if err := g.Revoke(in.Grant); err != nil {
+			fail(w, err)
+			return
+		}
+		write(w, struct {
+			State State `json:"state"`
+		}{Revoked})
+	})
+	m.HandleFunc("POST /v1/invoke", func(w http.ResponseWriter, r *http.Request) {
+		actor := actors[hash(r)]
+		if actor == "" {
+			unauthorized(w)
+			return
+		}
+		var in struct {
+			Tool  string          `json:"tool"`
+			Grant string          `json:"grant"`
+			Args  json.RawMessage `json:"args"`
+		}
+		if !read(w, r, &in) {
+			return
+		}
+		result, err := g.Invoke(r.Context(), actor, in.Tool, in.Grant, in.Args)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		write(w, result)
+	})
+	return m, nil
+}

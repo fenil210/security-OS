@@ -1,0 +1,5 @@
+/proofgate
+/proofgate.json
+/*.ndjson
+/*-anchor.json
+__pycache__/
