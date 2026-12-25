@@ -40,17 +40,29 @@ type Result struct {
 	Duplicate    bool   `json:"duplicate"`
 }
 
-// New copies the operator-controlled targets. Agents cannot submit a URL.
-// Disable redirects so an approved tool cannot redirect the gateway elsewhere.
-func New(s *Store, policies map[string]Policy, requestKey []byte) (*Gateway, error) {
-	compiled, err := compilePolicies(policies)
+// Options holds secrets resolved at the trusted process boundary.
+type Options struct {
+	RequestKey   []byte
+	TargetTokens map[string]string // keyed by operator-configured environment name
+}
+
+// New copies operator-controlled targets and disables redirects and proxy routing.
+// Agents cannot submit a URL or a downstream credential.
+func New(s *Store, policies map[string]Policy, options Options) (*Gateway, error) {
+	compiled, err := compilePolicies(policies, options.TargetTokens)
 	if err != nil {
 		return nil, err
 	}
+	requestKey := options.RequestKey
 	var aead cipher.AEAD
 	if len(requestKey) > 0 {
 		if len(requestKey) != 32 {
 			return nil, errors.New("request key must contain 32 bytes")
+		}
+		for _, p := range compiled {
+			if p.bearer != "" && p.bearer == hex.EncodeToString(requestKey) {
+				return nil, errors.New("target credential must differ from request encryption key")
+			}
 		}
 		block, err := aes.NewCipher(requestKey)
 		if err != nil {
@@ -196,6 +208,9 @@ func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args js
 	}
 	req.ContentLength = int64(len(b))
 	req.Header.Set("Content-Type", "application/json")
+	if policy.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+policy.bearer)
+	}
 	key := digest([]byte(token))
 	s := g.store
 	s.mu.Lock()

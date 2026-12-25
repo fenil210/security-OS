@@ -8,24 +8,28 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strings"
 )
 
 // Policy is trusted operator configuration, never agent input. A change in
 // any field invalidates unused grants issued under the previous policy.
 type Policy struct {
-	URL              string   `json:"url"`
-	Actors           []string `json:"actors"`
-	MaxTTLSeconds    int64    `json:"max_ttl_seconds"`
-	MaxArgumentBytes int      `json:"max_argument_bytes"`
-	ReceiptPublicKey string   `json:"receipt_public_key,omitempty"`
+	URL               string   `json:"url"`
+	Actors            []string `json:"actors"`
+	MaxTTLSeconds     int64    `json:"max_ttl_seconds"`
+	MaxArgumentBytes  int      `json:"max_argument_bytes"`
+	ReceiptPublicKey  string   `json:"receipt_public_key,omitempty"`
+	AuthTokenEnv      string   `json:"auth_token_env,omitempty"`
+	CredentialVersion string   `json:"credential_version,omitempty"`
 }
 
 type toolPolicy struct {
 	Policy
-	hash string
+	hash   string
+	bearer string
 }
 
-func compilePolicies(policies map[string]Policy) (map[string]toolPolicy, error) {
+func compilePolicies(policies map[string]Policy, tokens map[string]string) (map[string]toolPolicy, error) {
 	if len(policies) == 0 {
 		return nil, errors.New("no tool policies configured")
 	}
@@ -49,6 +53,16 @@ func compilePolicies(policies map[string]Policy) (map[string]toolPolicy, error) 
 				return nil, fmt.Errorf("invalid receipt public key for tool %q", name)
 			}
 		}
+		if (p.AuthTokenEnv == "") != (p.CredentialVersion == "") || len(p.CredentialVersion) > 128 {
+			return nil, fmt.Errorf("tool %q needs both auth_token_env and credential_version", name)
+		}
+		bearer := ""
+		if p.AuthTokenEnv != "" {
+			bearer = tokens[p.AuthTokenEnv]
+			if !validBearer(bearer) {
+				return nil, fmt.Errorf("missing or invalid target credential for tool %q", name)
+			}
+		}
 		p.URL = u.String()
 		p.Actors = slices.Clone(p.Actors)
 		slices.Sort(p.Actors)
@@ -58,10 +72,27 @@ func compilePolicies(policies map[string]Policy) (map[string]toolPolicy, error) 
 			}
 		}
 		raw, _ := json.Marshal(p)
-		out[name] = toolPolicy{Policy: p, hash: digest(raw)}
+		out[name] = toolPolicy{Policy: p, hash: digest(raw), bearer: bearer}
 	}
 	return out, nil
 }
 func (p toolPolicy) permits(actor string, args []byte) bool {
 	return slices.Contains(p.Actors, actor) && len(args) <= p.MaxArgumentBytes
+}
+
+// RFC 6750 b64token grammar; reject whitespace and header control characters.
+func validBearer(token string) bool {
+	if len(token) == 0 || len(token) > 4096 {
+		return false
+	}
+	trimmed := strings.TrimRight(token, "=")
+	if trimmed == "" {
+		return false
+	}
+	for _, r := range trimmed {
+		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/", r) {
+			return false
+		}
+	}
+	return true
 }

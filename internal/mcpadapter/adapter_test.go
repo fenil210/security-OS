@@ -46,7 +46,12 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	signed := make(chan receipt.Signed, 1)
+	targetToken := strings.Repeat("target-credential-", 3)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+targetToken {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
 		if r.URL.Query().Get("lost") == "1" {
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -77,11 +82,11 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 	}
 	defer store.Close()
 	policy := func(url string) gateway.Policy {
-		return gateway.Policy{URL: url, Actors: []string{"alice", "bob"}, MaxTTLSeconds: 3600, MaxArgumentBytes: 4096}
+		return gateway.Policy{URL: url, Actors: []string{"alice", "bob"}, MaxTTLSeconds: 3600, MaxArgumentBytes: 4096, AuthTokenEnv: "TEST_TARGET", CredentialVersion: "v1"}
 	}
 	lostPolicy := policy(target.URL + "/effect?lost=1")
 	lostPolicy.ReceiptPublicKey = base64.StdEncoding.EncodeToString(pub)
-	g, err := gateway.New(store, map[string]gateway.Policy{"write": policy(target.URL + "/effect"), "lost": lostPolicy}, bytes.Repeat([]byte{5}, 32))
+	g, err := gateway.New(store, map[string]gateway.Policy{"write": policy(target.URL + "/effect"), "lost": lostPolicy}, gateway.Options{RequestKey: bytes.Repeat([]byte{5}, 32), TargetTokens: map[string]string{"TEST_TARGET": targetToken}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -180,7 +180,17 @@ func serve(args []string) error {
 			return errors.New("request_key_env must provide a 32-byte hex key")
 		}
 	}
-	g, err := gateway.New(s, cfg.Tools, requestKey)
+	targetTokens := make(map[string]string)
+	for _, p := range cfg.Tools {
+		if p.AuthTokenEnv != "" {
+			token := os.Getenv(p.AuthTokenEnv)
+			if cfg.RequestKeyEnv != "" && token == os.Getenv(cfg.RequestKeyEnv) {
+				return errors.New("target credential must differ from request encryption key")
+			}
+			targetTokens[p.AuthTokenEnv] = token
+		}
+	}
+	g, err := gateway.New(s, cfg.Tools, gateway.Options{RequestKey: requestKey, TargetTokens: targetTokens})
 	if err != nil {
 		return err
 	}

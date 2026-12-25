@@ -38,6 +38,14 @@ func (g *Gateway) Handler(c Credentials) (http.Handler, error) {
 		actors[h] = actor
 		actorSet[actor] = struct{}{}
 	}
+	for _, p := range g.policies {
+		if p.bearer != "" {
+			h := digest([]byte(p.bearer))
+			if h == adminHash || actors[h] != "" {
+				return nil, errors.New("target credentials must differ from gateway credentials")
+			}
+		}
+	}
 	read := func(w http.ResponseWriter, r *http.Request, dst any) bool {
 		r.Body = http.MaxBytesReader(w, r.Body, 128*1024)
 		defer r.Body.Close()
