@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -91,7 +92,14 @@ func readJSON(path string, v any) error {
 		return err
 	}
 	defer f.Close()
-	d := json.NewDecoder(io.LimitReader(f, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > 1<<20 {
+		return errors.New("configuration exceeds 1 MiB")
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if err = d.Decode(v); err != nil {
 		return err
@@ -103,9 +111,9 @@ func readJSON(path string, v any) error {
 }
 
 type config struct {
-	AdminTokenEnv  string            `json:"admin_token_env"`
-	AgentTokenEnvs map[string]string `json:"agent_token_envs"`
-	Tools          map[string]string `json:"tools"`
+	AdminTokenEnv  string                    `json:"admin_token_env"`
+	AgentTokenEnvs map[string]string         `json:"agent_token_envs"`
+	Tools          map[string]gateway.Policy `json:"tools"`
 }
 
 func serve(args []string) error {

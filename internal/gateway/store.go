@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 )
 
 type State string
@@ -38,11 +39,13 @@ type Grant struct {
 }
 
 type event struct {
-	Sequence uint64 `json:"sequence"`
-	Previous string `json:"previous"`
-	Kind     string `json:"kind"`
-	Key      string `json:"grant_sha256"`
-	Grant    Grant  `json:"grant"`
+	Sequence   uint64  `json:"sequence"`
+	Previous   string  `json:"previous"`
+	Kind       string  `json:"kind"`
+	Key        string  `json:"grant_sha256,omitempty"`
+	Grant      *Grant  `json:"grant,omitempty"`
+	AtUnixNano int64   `json:"at_unix_nano"`
+	Denial     *Denial `json:"denial,omitempty"`
 }
 
 type record struct {
@@ -67,6 +70,7 @@ type Store struct {
 	seq      uint64
 	head     string
 	poisoned bool
+	denials  map[DenialReason]int
 }
 
 // Open acquires an exclusive OS file lock. The ledger belongs to one gateway
@@ -91,7 +95,7 @@ func Open(path string) (*Store, error) {
 		f.Close()
 		return nil, fmt.Errorf("sync ledger directory: %w", err)
 	}
-	s := &Store{file: f, grants: make(map[string]Grant)}
+	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int)}
 	if err = s.replay(); err != nil {
 		f.Close()
 		return nil, err
@@ -137,12 +141,10 @@ func (s *Store) replay() error {
 		if e.Sequence != s.seq+1 || e.Previous != s.head || r.Hash != recordHash(e) {
 			return errors.New("ledger chain mismatch")
 		}
-		if err = s.validateTransition(e.Kind, e.Key, e.Grant); err != nil {
+		if err = s.validateEvent(e); err != nil {
 			return fmt.Errorf("invalid ledger transition: %w", err)
 		}
-		s.grants[e.Key] = e.Grant
-		s.seq = e.Sequence
-		s.head = r.Hash
+		s.apply(r)
 	}
 	return scan.Err()
 }
@@ -176,16 +178,21 @@ func (s *Store) validateTransition(kind, key string, g Grant) error {
 }
 
 // append is called under s.mu or before Open returns. State becomes visible
-// only after the record is synced. Any write/sync error poisons the store:
-// the process cannot know whether the write reached durable storage.
+// only after the record is synced. Write/sync errors poison the store.
 func (s *Store) append(kind, key string, g Grant) error {
+	return s.appendEvent(event{Kind: kind, Key: key, Grant: &g})
+}
+
+func (s *Store) appendEvent(e event) error {
 	if s.poisoned {
-		return errors.New("ledger unavailable; restart and inspect")
+		return ErrUnavailable
 	}
-	if err := s.validateTransition(kind, key, g); err != nil {
+	e.Sequence = s.seq + 1
+	e.Previous = s.head
+	e.AtUnixNano = time.Now().UnixNano()
+	if err := s.validateEvent(e); err != nil {
 		return err
 	}
-	e := event{Sequence: s.seq + 1, Previous: s.head, Kind: kind, Key: key, Grant: g}
 	r := record{Event: e, Hash: recordHash(e)}
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -203,10 +210,77 @@ func (s *Store) append(kind, key string, g Grant) error {
 		s.poisoned = true
 		return fmt.Errorf("persist ledger: %w", err)
 	}
-	s.grants[key] = g
+	s.apply(r)
+	return nil
+}
+
+func (s *Store) validateEvent(e event) error {
+	if e.AtUnixNano <= 0 {
+		return errors.New("missing event timestamp")
+	}
+	if e.Kind == "deny" {
+		if e.Denial == nil || !e.Denial.Reason.valid() || e.Grant != nil || e.Key != "" {
+			return errors.New("invalid denial")
+		}
+		return nil
+	}
+	if e.Denial != nil || e.Grant == nil {
+		return errors.New("invalid grant event")
+	}
+	d, err := hex.DecodeString(e.Key)
+	if err != nil || len(d) != sha256.Size {
+		return errors.New("invalid grant identifier")
+	}
+	return s.validateTransition(e.Kind, e.Key, *e.Grant)
+}
+
+func (s *Store) apply(r record) {
+	e := r.Event
+	if e.Denial != nil {
+		s.denials[e.Denial.Reason]++
+	} else {
+		s.grants[e.Key] = *e.Grant
+	}
 	s.seq = e.Sequence
 	s.head = r.Hash
-	return nil
+}
+
+type DenialReason string
+
+const (
+	DeniedUnknownTool      DenialReason = "unknown_tool"
+	DeniedInvalidArguments DenialReason = "invalid_arguments"
+	DeniedPolicy           DenialReason = "policy"
+	DeniedMissingGrant     DenialReason = "missing_grant"
+	DeniedBinding          DenialReason = "binding_mismatch"
+	DeniedRevoked          DenialReason = "revoked"
+	DeniedExpired          DenialReason = "expired"
+)
+
+func (r DenialReason) valid() bool {
+	switch r {
+	case DeniedUnknownTool, DeniedInvalidArguments, DeniedPolicy, DeniedMissingGrant, DeniedBinding, DeniedRevoked, DeniedExpired:
+		return true
+	}
+	return false
+}
+
+type Denial struct {
+	Actor     string       `json:"actor"`
+	Tool      string       `json:"tool,omitempty"`
+	GrantHash string       `json:"grant_sha256,omitempty"`
+	Reason    DenialReason `json:"reason"`
+}
+
+func (s *Store) reject(actor, tool, token string, reason DenialReason) error {
+	var hash string
+	if b, err := hex.DecodeString(token); err == nil && len(b) == 32 {
+		hash = digest([]byte(token))
+	}
+	if err := s.appendEvent(event{Kind: "deny", Denial: &Denial{Actor: actor, Tool: tool, GrantHash: hash, Reason: reason}}); err != nil {
+		return err
+	}
+	return ErrDenied
 }
 
 func (s *Store) Close() error {
@@ -219,9 +293,10 @@ func (s *Store) Close() error {
 // Report is an inspection of locally persisted decisions, not independent
 // evidence that a downstream effect actually happened.
 type Report struct {
-	Records uint64        `json:"records"`
-	Head    string        `json:"head_sha256"`
-	Grants  map[State]int `json:"grants_by_state"`
+	Records uint64               `json:"records"`
+	Head    string               `json:"head_sha256"`
+	Grants  map[State]int        `json:"grants_by_state"`
+	Denials map[DenialReason]int `json:"denials_by_reason"`
 }
 
 // Inspect does not create or repair the ledger. Stop the writer first.
@@ -234,11 +309,11 @@ func Inspect(path string) (Report, error) {
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
 		return Report{}, fmt.Errorf("stop the gateway before inspection: %w", err)
 	}
-	s := &Store{file: f, grants: make(map[string]Grant)}
+	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int)}
 	if err = s.replay(); err != nil {
 		return Report{}, err
 	}
-	out := Report{Records: s.seq, Head: s.head, Grants: make(map[State]int)}
+	out := Report{Records: s.seq, Head: s.head, Grants: make(map[State]int), Denials: s.denials}
 	for _, g := range s.grants {
 		out.Grants[g.State]++
 	}

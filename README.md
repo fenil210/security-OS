@@ -6,11 +6,11 @@ An approved tool call can be changed in flight, retried after a timeout, or deli
 
 ## What works now
 
-- An operator issues an expiring grant for one authenticated agent, one configured tool and one JSON argument representation.
+- A tool policy controls its allowed actors, maximum grant lifetime and argument size. An operator issues an expiring grant bound to that full policy, the authenticated agent and the exact JSON argument representation.
 - Proofgate reserves the grant in a synced local ledger before dispatch. A concurrent request cannot acquire the same grant a second time.
 - A successful HTTP response produces an `acknowledged` outcome. A lost reply, ambiguous error or interrupted reservation produces `unknown`, not an automatic retry.
 - An operator can revoke an unused grant. Revocation cannot undo a call already reserved or dispatched.
-- A read-only ledger inspector checks the record chain and state transitions. An independently retained byte-prefix checkpoint detects changes to that prefix.
+- Authenticated invocation denials are recorded with bounded reasons, without raw arguments or bearer tokens. A read-only ledger inspector checks the record chain and state transitions. An independently retained byte-prefix checkpoint detects changes to that prefix.
 
 This is a local, single-writer release for Linux. It is not a multi-tenant security service, an MCP server, or a claim of exactly-once remote execution. The target must be trusted, must enforce its own permissions, and must not be accessible around the gateway if those permissions depend on Proofgate.
 
@@ -38,7 +38,14 @@ Create a local operator configuration `proofgate.json`. Targets are fixed in thi
 {
   "admin_token_env": "PG_ADMIN",
   "agent_token_envs": {"alice": "PG_ALICE"},
-  "tools": {"write": "http://127.0.0.1:9090/effect"}
+  "tools": {
+    "write": {
+      "url": "http://127.0.0.1:9090/effect",
+      "actors": ["alice"],
+      "max_ttl_seconds": 600,
+      "max_argument_bytes": 4096
+    }
+  }
 }
 ```
 
@@ -87,6 +94,6 @@ Verification checks the anchored prefix, not its appended suffix. Run `inspect` 
 
 ## Boundaries and next work
 
-The gateway binds credentials to actors and rejects caller-supplied actor identity. It accepts only explicit loopback listener addresses; targets use HTTPS or loopback HTTP, with redirects disabled. It does not provide TLS, an identity provider, a sandbox, dynamic policy, or a multi-process database. It fails closed on incomplete records rather than silently repairing a security ledger. Back up the ledger independently.
+The gateway binds credentials to actors and rejects caller-supplied actor identity. It accepts only explicit loopback listener addresses; targets use HTTPS or loopback HTTP, with redirects disabled. It does not provide TLS, an identity provider, a sandbox, a live policy editor, rate limiting, or a multi-process database. It fails closed on incomplete records rather than silently repairing a security ledger. Back up the ledger independently.
 
-Next: an independently reviewed integration of policy rules, explicit reconciliation receipts, evidence reports and MCP transport. Each addition needs a real pass/fail test at its boundary.
+Next: explicit reconciliation receipts, evidence reports and MCP transport. Each addition needs a real pass/fail test at its boundary.

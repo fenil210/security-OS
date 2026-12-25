@@ -7,11 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"time"
 	"unicode/utf8"
 )
@@ -24,10 +21,10 @@ var (
 const maxBody = 64 * 1024
 
 type Gateway struct {
-	store   *Store
-	targets map[string]string
-	client  *http.Client
-	now     func() time.Time
+	store    *Store
+	policies map[string]toolPolicy
+	client   *http.Client
+	now      func() time.Time
 }
 
 type Result struct {
@@ -40,27 +37,14 @@ type Result struct {
 
 // New copies the operator-controlled targets. Agents cannot submit a URL.
 // Disable redirects so an approved tool cannot redirect the gateway elsewhere.
-func New(s *Store, targets map[string]string) (*Gateway, error) {
-	copyTargets := make(map[string]string, len(targets))
-	for name, raw := range targets {
-		u, err := url.Parse(raw)
-		if name == "" || err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
-			return nil, fmt.Errorf("invalid target %q", name)
-		}
-		if u.Scheme == "http" {
-			ip := net.ParseIP(u.Hostname())
-			if ip == nil || !ip.IsLoopback() {
-				return nil, fmt.Errorf("plaintext HTTP target %q must be loopback", name)
-			}
-		}
-		copyTargets[name] = u.String()
-	}
-	if len(copyTargets) == 0 {
-		return nil, errors.New("no tools configured")
+func New(s *Store, policies map[string]Policy) (*Gateway, error) {
+	compiled, err := compilePolicies(policies)
+	if err != nil {
+		return nil, err
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &Gateway{store: s, targets: copyTargets, client: &http.Client{
+	return &Gateway{store: s, policies: compiled, client: &http.Client{
 		Transport: transport, Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, now: time.Now}, nil
@@ -70,7 +54,10 @@ func New(s *Store, targets map[string]string) (*Gateway, error) {
 // whitespace. Object order and number spelling remain significant. Reject
 // duplicate keys to avoid ambiguous interpretations by another JSON parser.
 func normalize(args json.RawMessage) ([]byte, error) {
-	if len(args) == 0 || len(args) > maxBody || !utf8.Valid(args) || !json.Valid(args) {
+	return normalizeJSON(args, maxBody)
+}
+func normalizeJSON(args []byte, limit int) ([]byte, error) {
+	if len(args) == 0 || len(args) > limit || !utf8.Valid(args) || !json.Valid(args) {
 		return nil, errors.New("invalid argument JSON")
 	}
 	d := json.NewDecoder(bytes.NewReader(args))
@@ -128,12 +115,12 @@ func normalize(args json.RawMessage) ([]byte, error) {
 }
 
 func (g *Gateway) Issue(actor, tool string, args json.RawMessage, ttl time.Duration) (string, error) {
-	target, ok := g.targets[tool]
-	if !ok || actor == "" || len(actor) > 256 || len(tool) > 256 || ttl <= 0 || ttl > 24*time.Hour {
+	policy, ok := g.policies[tool]
+	if !ok || ttl <= 0 || ttl > time.Duration(policy.MaxTTLSeconds)*time.Second {
 		return "", ErrDenied
 	}
 	b, err := normalize(args)
-	if err != nil {
+	if err != nil || !policy.permits(actor, b) {
 		return "", ErrDenied
 	}
 	var token [32]byte
@@ -141,7 +128,7 @@ func (g *Gateway) Issue(actor, tool string, args json.RawMessage, ttl time.Durat
 		return "", err
 	}
 	raw := hex.EncodeToString(token[:])
-	grant := Grant{Actor: actor, Tool: tool, ArgsHash: digest(b), PolicyHash: digest([]byte(target)), ExpiresAt: g.now().Add(ttl).UnixNano(), State: Available}
+	grant := Grant{Actor: actor, Tool: tool, ArgsHash: digest(b), PolicyHash: policy.hash, ExpiresAt: g.now().Add(ttl).UnixNano(), State: Available}
 	g.store.mu.Lock()
 	defer g.store.mu.Unlock()
 	if err = g.store.append("issue", digest([]byte(raw)), grant); err != nil {
@@ -170,18 +157,21 @@ func (g *Gateway) Revoke(token string) error {
 }
 
 func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args json.RawMessage) (Result, error) {
-	target, ok := g.targets[tool]
+	policy, ok := g.policies[tool]
 	if !ok {
-		return Result{}, ErrDenied
+		return Result{}, g.reject(actor, "", token, DeniedUnknownTool)
 	}
 	b, err := normalize(args)
 	if err != nil {
-		return Result{}, ErrDenied
+		return Result{}, g.reject(actor, tool, token, DeniedInvalidArguments)
+	}
+	if !policy.permits(actor, b) {
+		return Result{}, g.reject(actor, tool, token, DeniedPolicy)
 	}
 	// Construct the request before consuming approval. Do not supply GetBody or
 	// an idempotency header: an arbitrary non-idempotent target must not be
 	// replayed by the HTTP client after a lost response.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, io.NopCloser(bytes.NewReader(b)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, policy.URL, io.NopCloser(bytes.NewReader(b)))
 	if err != nil {
 		return Result{}, err
 	}
@@ -195,17 +185,25 @@ func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args js
 		return Result{}, ErrUnavailable
 	}
 	a, ok := s.grants[key]
-	if !ok || a.Actor != actor || a.Tool != tool || a.ArgsHash != digest(b) || a.PolicyHash != digest([]byte(target)) || a.State == Revoked {
+	if !ok || a.Actor != actor || a.Tool != tool || a.ArgsHash != digest(b) || a.PolicyHash != policy.hash || a.State == Revoked {
+		reason := DeniedBinding
+		if !ok {
+			reason = DeniedMissingGrant
+		} else if a.State == Revoked {
+			reason = DeniedRevoked
+		}
+		err = s.reject(actor, tool, token, reason)
 		s.mu.Unlock()
-		return Result{}, ErrDenied
+		return Result{}, err
 	}
 	if a.State != Available {
 		s.mu.Unlock()
 		return Result{State: a.State, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, Duplicate: true}, nil
 	}
 	if g.now().UnixNano() >= a.ExpiresAt {
+		err = s.reject(actor, tool, token, DeniedExpired)
 		s.mu.Unlock()
-		return Result{}, ErrDenied
+		return Result{}, err
 	}
 	a.State = Reserved
 	if err = s.append("reserve", key, a); err != nil {
@@ -234,4 +232,10 @@ func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args js
 		return Result{State: Unknown}, err
 	}
 	return Result{State: a.State, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, Response: response}, nil
+}
+
+func (g *Gateway) reject(actor, tool, token string, reason DenialReason) error {
+	g.store.mu.Lock()
+	defer g.store.mu.Unlock()
+	return g.store.reject(actor, tool, token, reason)
 }

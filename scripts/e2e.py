@@ -61,7 +61,7 @@ def main(binary):
             config.write_text(json.dumps({
                 "admin_token_env": "PG_ADMIN",
                 "agent_token_envs": {"alice": "PG_ALICE", "bob": "PG_BOB"},
-                "tools": {"write": f"http://127.0.0.1:{target.server_port}/effect"}
+                "tools": {"write": {"url": f"http://127.0.0.1:{target.server_port}/effect", "actors": ["alice","bob"], "max_ttl_seconds": 3600, "max_argument_bytes": 4096}}
             }))
             url = ""
 
@@ -145,6 +145,7 @@ def main(binary):
             process = None
             report = json.loads(cmd("inspect", "--ledger", str(ledger)))
             assert report["grants_by_state"] == {"acknowledged":1,"unknown":1}, report
+            assert report["denials_by_reason"] == {"binding_mismatch":2}, report
             assert json.loads(cmd("verify-anchor", "--ledger", str(ledger), "--anchor", str(anchor_path)))["anchored_prefix"] == "verified"
             data = ledger.read_bytes()
             assert all(secret.encode() not in data for secret in (admin,alice,bob,payload["grant"]))

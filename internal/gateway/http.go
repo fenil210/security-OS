@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ func (g *Gateway) Handler(c Credentials) (http.Handler, error) {
 	}
 	adminHash := digest([]byte(c.Admin))
 	actors := make(map[string]string, len(c.Agents))
+	actorSet := make(map[string]struct{}, len(c.Agents))
 	for actor, token := range c.Agents {
 		if actor == "" || len(actor) > 256 || len(token) < 32 {
 			return nil, errors.New("invalid actor or token")
@@ -33,11 +35,22 @@ func (g *Gateway) Handler(c Credentials) (http.Handler, error) {
 			return nil, errors.New("admin and agent tokens must be distinct")
 		}
 		actors[h] = actor
+		actorSet[actor] = struct{}{}
 	}
 	read := func(w http.ResponseWriter, r *http.Request, dst any) bool {
 		r.Body = http.MaxBytesReader(w, r.Body, 128*1024)
 		defer r.Body.Close()
-		d := json.NewDecoder(r.Body)
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "invalid request", 400)
+			return false
+		}
+		normalized, err := normalizeJSON(raw, 128*1024)
+		if err != nil {
+			http.Error(w, "invalid request", 400)
+			return false
+		}
+		d := json.NewDecoder(bytes.NewReader(normalized))
 		d.DisallowUnknownFields()
 		if err := d.Decode(dst); err != nil {
 			http.Error(w, "invalid request", 400)
@@ -92,14 +105,7 @@ func (g *Gateway) Handler(c Credentials) (http.Handler, error) {
 			http.Error(w, "ttl_seconds must be 1–86400", 400)
 			return
 		}
-		known := false
-		for _, a := range actors {
-			if a == in.Actor {
-				known = true
-				break
-			}
-		}
-		if !known {
+		if _, known := actorSet[in.Actor]; !known {
 			http.Error(w, "unknown actor", 400)
 			return
 		}

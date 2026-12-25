@@ -1,0 +1,60 @@
+package gateway
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"slices"
+)
+
+// Policy is trusted operator configuration, never agent input. A change in
+// any field invalidates unused grants issued under the previous policy.
+type Policy struct {
+	URL              string   `json:"url"`
+	Actors           []string `json:"actors"`
+	MaxTTLSeconds    int64    `json:"max_ttl_seconds"`
+	MaxArgumentBytes int      `json:"max_argument_bytes"`
+}
+
+type toolPolicy struct {
+	Policy
+	hash string
+}
+
+func compilePolicies(policies map[string]Policy) (map[string]toolPolicy, error) {
+	if len(policies) == 0 {
+		return nil, errors.New("no tool policies configured")
+	}
+	out := make(map[string]toolPolicy, len(policies))
+	for name, p := range policies {
+		u, err := url.Parse(p.URL)
+		if name == "" || len(name) > 256 || err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return nil, fmt.Errorf("invalid target for tool %q", name)
+		}
+		if u.Scheme == "http" {
+			ip := net.ParseIP(u.Hostname())
+			if ip == nil || !ip.IsLoopback() {
+				return nil, fmt.Errorf("plaintext HTTP target %q must be loopback", name)
+			}
+		}
+		if len(p.Actors) == 0 || p.MaxTTLSeconds <= 0 || p.MaxTTLSeconds > 86400 || p.MaxArgumentBytes <= 0 || p.MaxArgumentBytes > maxBody {
+			return nil, fmt.Errorf("invalid limits or missing actors for tool %q", name)
+		}
+		p.URL = u.String()
+		p.Actors = slices.Clone(p.Actors)
+		slices.Sort(p.Actors)
+		for i, actor := range p.Actors {
+			if actor == "" || len(actor) > 256 || (i > 0 && p.Actors[i-1] == actor) {
+				return nil, fmt.Errorf("invalid or repeated actor for tool %q", name)
+			}
+		}
+		raw, _ := json.Marshal(p)
+		out[name] = toolPolicy{Policy: p, hash: digest(raw)}
+	}
+	return out, nil
+}
+func (p toolPolicy) permits(actor string, args []byte) bool {
+	return slices.Contains(p.Actors, actor) && len(args) <= p.MaxArgumentBytes
+}

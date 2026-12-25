@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestAuthorizationAndConcurrentReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	g, err := New(s, map[string]string{"write": target.URL + "/effect", "another": target.URL + "/effect"})
+	g, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect"), "another": policyForTest(target.URL + "/effect")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +85,7 @@ func TestExpiryRevocationAndPolicyChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	g, err := New(s, map[string]string{"write": target.URL + "/effect"})
+	g, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +112,7 @@ func TestExpiryRevocationAndPolicyChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed, err := New(s, map[string]string{"write": target.URL + "/effect?changed=1"})
+	changed, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect?changed=1")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +140,7 @@ func TestCommitBeforeLostReplyAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := New(s, map[string]string{"write": target.URL + "/effect"})
+	g, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,12 +163,70 @@ func TestCommitBeforeLostReplyAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	g, err = New(s, map[string]string{"write": target.URL + "/effect"})
+	g, err = New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err = g.Invoke(context.Background(), "alice", "write", token, goodArgs)
 	if err != nil || got.State != Unknown || !got.Duplicate || len(ledger.Snapshot()) != 1 {
 		t.Fatalf("unknown retry changed status/effects: %+v %v", got, err)
+	}
+}
+
+func policyForTest(url string) Policy {
+	return Policy{URL: url, Actors: []string{"alice", "bob"}, MaxTTLSeconds: 86400, MaxArgumentBytes: 65536}
+}
+
+func TestPolicyLimitsAndPolicyVersion(t *testing.T) {
+	ledger := witness.NewLedger(false)
+	target := httptest.NewServer(ledger)
+	defer target.Close()
+	path := filepath.Join(t.TempDir(), "ledger.ndjson")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Policy{URL: target.URL + "/effect", Actors: []string{"alice"}, MaxTTLSeconds: 60, MaxArgumentBytes: 128}
+	g, err := New(s, map[string]Policy{"write": p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		actor string
+		args  json.RawMessage
+		ttl   time.Duration
+	}{
+		{"bob", goodArgs, time.Second},
+		{"alice", goodArgs, time.Minute + time.Second},
+		{"alice", json.RawMessage(`{"value":"` + strings.Repeat("x", 129) + `"}`), time.Second},
+	} {
+		if _, err = g.Issue(tc.actor, "write", tc.args, tc.ttl); !errors.Is(err, ErrDenied) {
+			t.Fatalf("policy allowed issue: %v", err)
+		}
+	}
+	token, err := g.Issue("alice", "write", goodArgs, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.MaxTTLSeconds = 61
+	changed, err := New(s, map[string]Policy{"write": p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = changed.Invoke(context.Background(), "alice", "write", token, goodArgs); !errors.Is(err, ErrDenied) {
+		t.Fatalf("changed policy allowed prior grant: %v", err)
+	}
+	if len(ledger.Snapshot()) != 0 {
+		t.Fatal("policy denial reached target")
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	report, err := Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Denials[DeniedBinding] != 1 || report.Grants[Available] != 1 {
+		t.Fatalf("unexpected persisted audit: %+v", report)
 	}
 }
