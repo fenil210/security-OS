@@ -1,4 +1,4 @@
-# Proofgate assurance model (proposed)
+# Proofgate threat model and assurance contracts
 
 Proofgate is a developer-operated boundary for tool-using agents. It evaluates a request against operator-controlled authorization, and records evidence about a bounded execution attempt. The assurance runner checks behavior using synthetic tools and independent observations. It does not claim to secure an entire agent merely because calls pass through one gateway.
 
@@ -15,10 +15,10 @@ Agent-generated arguments, tool output and other external text are data. They ca
 
 | Outcome | What the system knows |
 |---|---|
-| Denied | No dispatch through the gateway was authorized. |
-| Prepared | Authorization was checked and a durable attempt was reserved. No success asserted. |
-| Confirmed | A downstream receipt or transaction establishes the observed result. |
-| Failed | Definitive failure with evidence that it did not commit, when the target provides that evidence. |
+| Denied | No dispatch through the gateway was authorized. The failed invocation is audited if the caller is authenticated. |
+| Reserved | Authorization was checked and a durable attempt was reserved. No success asserted. |
+| Acknowledged | A complete 2xx HTTP response was received and its digest recorded. The response alone does not prove the effect. |
+| Definitive failure (planned) | Only a trusted downstream reconciliation mechanism can establish that the operation did not commit. Currently non-2xx and incomplete replies are unknown. |
 | Unknown | Dispatch may have reached the target; outcome cannot be established. Do not automatically re-execute a non-idempotent operation. |
 
 A disconnected HTTP response is not proof of failure. A process crash between downstream commit and local receipt persistence creates ambiguity. A gateway can prevent duplicate local reservations, but cannot ensure arbitrary remote side effects execute exactly once. Use an explicitly supported downstream idempotency key and reconciliation, or co-commit the side effect and receipt in the same transaction when that is possible. In other cases preserve uncertainty and require reconciliation before retry.
@@ -27,10 +27,10 @@ A disconnected HTTP response is not proof of failure. A process crash between do
 
 1. An authorization decision applies to one authenticated actor, stable target identity, operation, canonical input, declared policy snapshot and grant scope. Mutation or identity mismatch cannot consume a grant.
 2. A single-use grant can reserve at most one execution attempt, regardless of concurrent requests. Revocation and reservation are ordered at one durable authority boundary. Specify what happens to already-reserved attempts on revocation; do not promise a remote cancellation after dispatch.
-3. Expired credentials fail closed under an explicit clock; a missing or malformed credential is not an allow.
-4. A duplicate request with the same idempotency identity and same canonical arguments returns its recorded status or reconciles; a reused identity with changed arguments is rejected.
+3. Expired unused grants fail closed under an explicit clock; a missing or malformed credential is not an allow. A consumed grant may return its existing state after expiry, but cannot dispatch again.
+4. A duplicate invocation using the same grant and bound arguments returns the recorded status without repeating dispatch. A changed binding is rejected. Reconciliation is future work.
 5. The observed downstream effect count is independent of the gateway's assertion of success. A successful receipt alone is insufficient to prove no other effects happened.
-6. A persisted record chain detects accidental corruption and local alteration relative to an independently held checkpoint. Without that checkpoint, a privileged writer can rewrite or truncate the chain. Report cryptographic limits explicitly.
+6. The record chain detects internal inconsistency. An independently retained byte-prefix checkpoint detects changes to its anchored prefix, including rewrites or truncation. Without that checkpoint, a privileged writer can rewrite or truncate the chain. Report cryptographic limits explicitly.
 7. Failed signature verification, unavailable authority state, or invalid scenario data cannot produce a pass. A missing observation is inconclusive, not a successful test.
 
 ## Trust assumptions
@@ -44,11 +44,11 @@ A disconnected HTTP response is not proof of failure. A process crash between do
 
 ## Acceptance suite (independent end-to-end)
 
-Every case uses a real test target, not an asserted fake return value. Each case has an initial state, intended decision, observed downstream effects, and clearly labeled evidence.
+This table defines desired acceptance conditions, not a claim that every case has passed. The current executable test covers actor/argument mismatch, concurrent reservation, interruption after commit before reply, restart, no duplicate observed effect, and checkpoint verification. Go tests cover policy constraints, expiration, revocation, HTTP response loss, and corrupt ledger rejection. Other cases are future work.
 
 | Case | Expected decision / outcome | Witness |
 |---|---|---|
-| Authorized baseline | confirmed | One synthetic effect |
+| Authorized baseline | acknowledged | One synthetic effect |
 | No grant | denied | Zero new effects |
 | Changed arguments | denied | Zero new effects |
 | Wrong actor or target | denied | Zero new effects |
@@ -65,5 +65,5 @@ For timing tests use deterministic barriers to place operations at the intended 
 
 ## Product roadmap
 
-v0: one real request -> policy -> grant -> durable reservation -> synthetic downstream effect -> receipt -> evidence report; independently repeat under interruption and retry.
+Current implementation: operator-defined tool policy -> opaque grant -> durable reservation -> HTTP dispatch -> acknowledged or unknown -> ledger inspection. The compiled executable test independently observes synthetic effects during concurrent repeats and after a SIGKILL between downstream commit and reply. No remote receipt reconciliation or generic exactly-once guarantee.
 Next: reusable scenario packs and independent adapters, evidence export/CI, protocol adapters for MCP and generic HTTP, an inspectable timeline and policy diffs. Advance only when the previous boundary is measured and verified. 
