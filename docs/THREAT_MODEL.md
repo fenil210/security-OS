@@ -39,7 +39,7 @@ A disconnected HTTP response is not proof of failure. A process crash between do
 - The gateway and witness may be independently configured, but share no privileged user credentials. Witness records are scoped to one run, isolated across parallel scenarios.
 - Trust the storage durability actually implemented, not an in-memory flag or buffered write. Process-kill recovery tests should inspect persisted state after restart.
 - Transport security and OS sandboxing are deployment concerns; local loopback by default is not a multi-tenant security model.
-- Evidence must be redacted: do not retain bearer tokens, secrets, raw request bodies or personal data by default.
+- Evidence must not retain bearer tokens, raw arguments or raw responses in plaintext. Optional pending approvals use AES-GCM with a separate operator-held key and authenticated grant binding; ciphertext remains in the append-only ledger. Metadata and hashes may reveal guesses, and the key must not be accessible to the agent.
 - No production endpoints or external effects are needed for demos and CI.
 
 ## Acceptance suite (independent end-to-end)
@@ -65,5 +65,5 @@ For timing tests use deterministic barriers to place operations at the intended 
 
 ## Product roadmap
 
-Current implementation: operator-defined tool policy -> opaque grant -> durable reservation -> HTTP dispatch -> acknowledged or unknown -> ledger inspection. The compiled executable test independently observes synthetic effects during concurrent repeats and after a SIGKILL between downstream commit and reply. No remote receipt reconciliation or generic exactly-once guarantee.
-Next: reusable scenario packs and independent adapters, evidence export/CI, protocol adapters for MCP and generic HTTP, an inspectable timeline and policy diffs. Advance only when the previous boundary is measured and verified. 
+Current implementation: agent-originated pending request with encrypted arguments and explicit operator review, or operator-defined tool policy -> opaque grant -> durable reservation -> HTTP dispatch -> acknowledged or unknown -> ledger inspection. The compiled executable test independently observes synthetic effects during concurrent repeats and after a SIGKILL between downstream commit and reply. No remote receipt reconciliation or generic exactly-once guarantee.
+Next: independently signed reconciliation receipts, reusable scenario packs, evidence export, an inspectable timeline and policy diffs. Advance only when the previous boundary is measured and verified. 

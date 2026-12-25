@@ -1,9 +1,11 @@
 package mcpadapter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,7 +57,7 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 	policy := func(url string) gateway.Policy {
 		return gateway.Policy{URL: url, Actors: []string{"alice", "bob"}, MaxTTLSeconds: 3600, MaxArgumentBytes: 4096}
 	}
-	g, err := gateway.New(store, map[string]gateway.Policy{"write": policy(target.URL + "/effect"), "lost": policy(target.URL + "/effect?lost=1")})
+	g, err := gateway.New(store, map[string]gateway.Policy{"write": policy(target.URL + "/effect"), "lost": policy(target.URL + "/effect?lost=1")}, bytes.Repeat([]byte{5}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,11 +91,11 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 2 {
+	if len(tools.Tools) != 3 {
 		t.Fatalf("agent exposed unexpected tools: %+v", tools.Tools)
 	}
 	for _, tool := range tools.Tools {
-		if tool.Name != "proofgate_invoke" && tool.Name != "proofgate_status" {
+		if tool.Name != "proofgate_invoke" && tool.Name != "proofgate_status" && tool.Name != "proofgate_request" {
 			t.Fatalf("agent exposed privileged tool: %s", tool.Name)
 		}
 	}
@@ -111,10 +113,29 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 	// Markup in the exact approved string catches accidental HTML escaping
 	// or object reserialization between MCP and the HTTP authorization boundary.
 	input := json.RawMessage(`{"operation_id":"mcp<sample>","value":1}`)
-	token, err := g.Issue("alice", "write", input, time.Hour)
+	requestArgs := RequestInput{Tool: "write", RequestKey: "review-mcp-write", ArgsJSON: string(input), TTLSeconds: 3600}
+	created := call(a, "proofgate_request", requestArgs, false)
+	var pending gateway.Proposed
+	raw, err := json.Marshal(created.StructuredContent)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = json.Unmarshal(raw, &pending); err != nil || pending.State != gateway.Pending || pending.ID == "" {
+		t.Fatalf("proposal=%+v %v", pending, err)
+	}
+	token := pending.ID
+	repeat := call(a, "proofgate_request", requestArgs, false)
+	raw, err = json.Marshal(repeat.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var same gateway.Proposed
+	if err = json.Unmarshal(raw, &same); err != nil || same != pending {
+		t.Fatalf("proposal retry=%+v %v", same, err)
+	}
+	changed := requestArgs
+	changed.ArgsJSON = `{"operation_id":"mcp<sample>","value":2}`
+	call(a, "proofgate_request", changed, true)
 	statusArgs := StatusInput{Grant: token}
 	parseStatus := func(r *mcp.CallToolResult) gateway.GrantStatus {
 		t.Helper()
@@ -140,8 +161,71 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 		}
 		return o
 	}
+	if s := parseStatus(call(a, "proofgate_status", statusArgs, false)); s.State != gateway.Pending || s.Eligible {
+		t.Fatalf("pending status=%+v", s)
+	}
+	if out := parseResult(call(a, "proofgate_invoke", InvokeInput{Tool: "write", Grant: token, ArgsJSON: string(input)}, false)); out.State != gateway.Pending {
+		t.Fatalf("pending invocation=%+v", out)
+	}
+	if len(ledger.Snapshot()) != 0 {
+		t.Fatal("pending request caused effect")
+	}
+	operatorRequest := func(method, path, cred string, body any) (int, []byte) {
+		t.Helper()
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest(method, server.URL+path, bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+cred)
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		result, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, result
+	}
+	if code, _ := operatorRequest("GET", "/v1/requests", alice, nil); code != 401 {
+		t.Fatalf("agent read operator inbox: %d", code)
+	}
+	code, body := operatorRequest("GET", "/v1/requests", admin, nil)
+	var views []gateway.RequestView
+	if code != 200 || json.Unmarshal(body, &views) != nil || len(views) != 1 || views[0].ArgsJSON != string(input) {
+		t.Fatalf("operator review=%d %v", code, views)
+	}
+	review := views[0]
+	decision := map[string]string{"request_id": review.ID, "args_sha256": review.ArgsHash, "policy_sha256": review.PolicyHash, "decision": "approve"}
+	if code, _ = operatorRequest("POST", "/v1/decide", alice, decision); code != 401 {
+		t.Fatalf("agent approved itself: %d", code)
+	}
+	if binary := os.Getenv("PROOFGATE_TEST_BINARY"); binary != "" {
+		cmd := exec.Command(binary, "approve", "--gateway", server.URL, "--request-id", token)
+		cmd.Env = append(os.Environ(), "PROOFGATE_ADMIN_TOKEN="+admin)
+		cmd.Stdin = strings.NewReader("cancel\n")
+		if err := cmd.Run(); err == nil {
+			t.Fatal("operator approved without confirmation")
+		}
+		if s := parseStatus(call(a, "proofgate_status", statusArgs, false)); s.State != gateway.Pending {
+			t.Fatalf("cancelled decision changed state: %+v", s)
+		}
+		cmd = exec.Command(binary, "approve", "--gateway", server.URL, "--request-id", token)
+		cmd.Env = append(os.Environ(), "PROOFGATE_ADMIN_TOKEN="+admin)
+		cmd.Stdin = strings.NewReader("approve\n")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("operator CLI failed: %v %s", err, output)
+		}
+	} else if code, _ = operatorRequest("POST", "/v1/decide", admin, decision); code != 200 {
+		t.Fatalf("operator approval failed: %d", code)
+	}
 	if s := parseStatus(call(a, "proofgate_status", statusArgs, false)); s.State != gateway.Available || !s.Eligible {
-		t.Fatalf("available status=%+v", s)
+		t.Fatalf("approved status=%+v", s)
 	}
 	call(b, "proofgate_status", statusArgs, true)
 	if len(ledger.Snapshot()) != 0 {

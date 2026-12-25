@@ -6,6 +6,7 @@ An approved tool call can be changed in flight, retried after a timeout, or deli
 
 ## What works now
 
+- Agents can propose a tool call for explicit operator review, using a stable request key. Pending requests do not execute. Arguments are encrypted with a separate operator-held key; the operator reviews exact arguments and the bound policy.
 - A tool policy controls its allowed actors, maximum grant lifetime and argument size. An operator issues an expiring grant bound to that full policy, the authenticated agent and the exact JSON argument representation.
 - Proofgate reserves the grant in a synced local ledger before dispatch. A concurrent request cannot acquire the same grant a second time.
 - A successful HTTP response produces an `acknowledged` outcome. A lost reply, ambiguous error or interrupted reservation produces `unknown`, not an automatic retry.
@@ -23,7 +24,7 @@ go build -o proofgate ./cmd/proofgate
 python3 scripts/e2e.py ./proofgate
 ```
 
-The test denies a changed request, submits 12 concurrent repeats of one valid grant, then kills the gateway process while a second call has committed at an independent target but has not yet returned a reply. After restart, the second grant is unknown and retrying it does not add an effect. The script verifies the saved ledger prefix and rejects a truncated copy.
+The test denies a changed request, submits 12 concurrent repeats of one valid grant, then kills the gateway process while a second call has committed at an independent target but has not yet returned a reply. The test also preserves an encrypted pending request across restart and requires an explicit operator CLI decision. After the process kill, that interrupted grant is unknown and retrying it does not add an effect. The script verifies the saved ledger prefix and rejects a truncated copy.
 
 ```sh
 go vet ./...
@@ -37,6 +38,7 @@ Create a local operator configuration `proofgate.json`. Targets are fixed in thi
 ```json
 {
   "admin_token_env": "PG_ADMIN",
+  "request_key_env": "PG_REQUEST_KEY",
   "agent_token_envs": {"alice": "PG_ALICE"},
   "tools": {
     "write": {
@@ -54,6 +56,7 @@ Generate two separate credentials and start the service.
 ```sh
 export PG_ADMIN="$(openssl rand -hex 32)"
 export PG_ALICE="$(openssl rand -hex 32)"
+export PG_REQUEST_KEY="$(openssl rand -hex 32)"
 ./proofgate serve --config proofgate.json --ledger events.ndjson
 ```
 
@@ -75,7 +78,7 @@ curl -sS http://127.0.0.1:8080/v1/invoke \
   -d '{"tool":"write","grant":"<grant>","args":{"value":1}}'
 ```
 
-The first acknowledged invocation returns its HTTP status, response SHA-256 and base64-encoded response bytes. Repeats return the persisted status and digest, not the response body. The ledger does not store raw arguments, results, or grant credentials. An operator can inspect and revoke an unused grant with `POST /v1/revoke` and body `{"grant":"<grant>"}`.
+The first acknowledged invocation returns its HTTP status, response SHA-256 and base64-encoded response bytes. Repeats return the persisted status and digest, not the response body. The ledger does not store raw arguments, results, or grant credentials in plaintext. An operator can inspect and revoke an unused grant with `POST /v1/revoke` and body `{"grant":"<grant>"}`.
 
 Use exactly the approved JSON representation. Insignificant whitespace is ignored; object order and number spelling are significant. Duplicate object keys are rejected.
 
@@ -87,11 +90,25 @@ Run the gateway separately. Launch this stdio server from an MCP client's local 
 PROOFGATE_AGENT_TOKEN="$PG_ALICE" ./proofgate mcp --gateway http://127.0.0.1:8080
 ```
 
-Configure the environment variable in your client, not in a prompt. The adapter never exposes the operator methods. It offers two tools:
+Configure the environment variable in your client, not in a prompt. The adapter never exposes the operator methods. It offers three tools:
+- `proofgate_request`: request approval for exact tool arguments. Reuse the same actor-scoped request key after a timeout. The resulting request ID is a handle, not authority; it remains pending until the operator approves it.
 - `proofgate_invoke`: pass the approved tool name, operator-issued grant, and `args_json` string (the exact approved JSON). The adapter preserves JSON representation rather than reserializing object keys.
 - `proofgate_status`: inspect an existing grant with no dispatch. After a timeout use status, not a new approval. An unknown outcome requires reconciliation with the target.
 
-The official Go MCP SDK client test starts the stdio server in a separate process and uses real tool discovery/calls through an authenticated gateway to an independent HTTP target. It checks that a different actor cannot look up or use the grant, status never dispatches, mutated arguments are denied, a retry cannot add an effect, and a lost reply returns unknown.
+An operator reviews pending requests from a separate trusted terminal (do not expose its credential to the agent):
+
+```sh
+export PROOFGATE_ADMIN_TOKEN="$PG_ADMIN"
+./proofgate requests
+./proofgate approve --request-id <request-id>
+# or ./proofgate reject --request-id <request-id>
+```
+
+The decision command displays the exact JSON, actor, target, policy digest and expiry, then requires typing the decision. The API verifies the digests of the reviewed request under lock. The agent polls status; once the request is available and eligible, it may use the request ID as its invocation grant. The same request key and same binding produce the same request ID rather than duplicate approvals.
+
+Keep the AES-256 request key in trusted operator storage, separately from the ledger and credentials. The inbox is disabled without it. Pending arguments are stored only as authenticated ciphertext, not plaintext, but their hashes and metadata remain in the ledger. Hashes do not hide easily guessed data. Ciphertext remains in the append-only file after a decision; losing or changing the key makes existing pending requests unreadable and unapprovable. The local release limits unexpired pending requests to 20 and does not automatically trim the ledger.
+
+The official Go MCP SDK client test starts the stdio server in a separate process and uses real tool discovery/calls through an authenticated gateway to an independent HTTP target. It checks that a pending request cannot execute, a repeated proposal does not create a different approval, an agent cannot view or approve its own request as operator, the compiled operator CLI requires confirmation, and the exact approved invocation works. Different actors and mutations fail; status and repeat invocations do not repeat the effect, and a lost reply remains unknown.
 
 ```sh
 PROOFGATE_TEST_BINARY="$PWD/proofgate" go test -count=1 ./internal/mcpadapter -run TestOfficialMCPClientApprovalAndReadOnlyStatus
@@ -116,4 +133,4 @@ Verification checks the anchored prefix, not its appended suffix. Run `inspect` 
 
 The gateway binds credentials to actors and rejects caller-supplied actor identity. It accepts only explicit loopback listener addresses; targets use HTTPS or loopback HTTP, with redirects disabled. It does not provide TLS, an identity provider, a sandbox, a live policy editor, rate limiting, or a multi-process database. It fails closed on incomplete records rather than silently repairing a security ledger. Back up the ledger independently.
 
-Next: agent-originated approval requests, independently signed reconciliation receipts, evidence reports, and a broader MCP transport adapter. Each addition needs a real pass/fail test at its boundary.
+Next: independently signed reconciliation receipts, exportable evidence reports, and wider protocol adapters. Each addition needs a real pass/fail test at its boundary.

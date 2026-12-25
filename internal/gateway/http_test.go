@@ -22,7 +22,7 @@ func TestHTTPAgentCannotApproveOrImpersonate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	g, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect")})
+	g, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

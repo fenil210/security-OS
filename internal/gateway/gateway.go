@@ -3,6 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -21,10 +23,11 @@ var (
 const maxBody = 64 * 1024
 
 type Gateway struct {
-	store    *Store
-	policies map[string]toolPolicy
-	client   *http.Client
-	now      func() time.Time
+	store         *Store
+	policies      map[string]toolPolicy
+	client        *http.Client
+	now           func() time.Time
+	requestCipher cipher.AEAD
 }
 
 type Result struct {
@@ -37,17 +40,31 @@ type Result struct {
 
 // New copies the operator-controlled targets. Agents cannot submit a URL.
 // Disable redirects so an approved tool cannot redirect the gateway elsewhere.
-func New(s *Store, policies map[string]Policy) (*Gateway, error) {
+func New(s *Store, policies map[string]Policy, requestKey []byte) (*Gateway, error) {
 	compiled, err := compilePolicies(policies)
 	if err != nil {
 		return nil, err
+	}
+	var aead cipher.AEAD
+	if len(requestKey) > 0 {
+		if len(requestKey) != 32 {
+			return nil, errors.New("request key must contain 32 bytes")
+		}
+		block, err := aes.NewCipher(requestKey)
+		if err != nil {
+			return nil, err
+		}
+		aead, err = cipher.NewGCM(block)
+		if err != nil {
+			return nil, err
+		}
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	return &Gateway{store: s, policies: compiled, client: &http.Client{
 		Transport: transport, Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, now: time.Now}, nil
+	}, now: time.Now, requestCipher: aead}, nil
 }
 
 // normalize binds the exact JSON representation after stripping insignificant
@@ -185,12 +202,14 @@ func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args js
 		return Result{}, ErrUnavailable
 	}
 	a, ok := s.grants[key]
-	if !ok || a.Actor != actor || a.Tool != tool || a.ArgsHash != digest(b) || a.PolicyHash != policy.hash || a.State == Revoked {
+	if !ok || a.Actor != actor || a.Tool != tool || a.ArgsHash != digest(b) || a.PolicyHash != policy.hash || a.State == Revoked || a.State == Rejected {
 		reason := DeniedBinding
 		if !ok {
 			reason = DeniedMissingGrant
 		} else if a.State == Revoked {
 			reason = DeniedRevoked
+		} else if a.State == Rejected {
+			reason = DeniedRejected
 		}
 		err = s.reject(actor, tool, token, reason)
 		s.mu.Unlock()
@@ -244,6 +263,7 @@ func (g *Gateway) reject(actor, tool, token string, reason DenialReason) error {
 // still be available in the ledger but ineligible under current policy/expiry.
 type GrantStatus struct {
 	State        State  `json:"state"`
+	ExpiresAt    int64  `json:"expires_at_unix_nano"`
 	Eligible     bool   `json:"eligible"`
 	HTTPStatus   int    `json:"http_status,omitempty"`
 	ResponseHash string `json:"response_sha256,omitempty"`
@@ -262,5 +282,5 @@ func (g *Gateway) Status(actor, token string) (GrantStatus, error) {
 	}
 	p, ok := g.policies[a.Tool]
 	eligible := a.State == Available && ok && p.hash == a.PolicyHash && g.now().UnixNano() < a.ExpiresAt
-	return GrantStatus{State: a.State, Eligible: eligible, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash}, nil
+	return GrantStatus{State: a.State, ExpiresAt: a.ExpiresAt, Eligible: eligible, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash}, nil
 }

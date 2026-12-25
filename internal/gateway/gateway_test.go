@@ -26,7 +26,7 @@ func TestAuthorizationAndConcurrentReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	g, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect"), "another": policyForTest(target.URL + "/effect")})
+	g, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect"), "another": policyForTest(target.URL + "/effect")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestExpiryRevocationAndPolicyChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	g, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect")})
+	g, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestExpiryRevocationAndPolicyChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect?changed=1")})
+	changed, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect?changed=1")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestCommitBeforeLostReplyAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect")})
+	g, err := New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestCommitBeforeLostReplyAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	g, err = New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect")})
+	g, err = New(s, map[string]Policy{"write": policyForTest(target.URL + "/effect")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestPolicyLimitsAndPolicyVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := Policy{URL: target.URL + "/effect", Actors: []string{"alice"}, MaxTTLSeconds: 60, MaxArgumentBytes: 128}
-	g, err := New(s, map[string]Policy{"write": p})
+	g, err := New(s, map[string]Policy{"write": p}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestPolicyLimitsAndPolicyVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.MaxTTLSeconds = 61
-	changed, err := New(s, map[string]Policy{"write": p})
+	changed, err := New(s, map[string]Policy{"write": p}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
