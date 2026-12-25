@@ -82,7 +82,7 @@ func TestIndependentSignedReconciliationAfterLostReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := New(s, policies, nil)
+	g, err := New(s, policies, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestIndependentSignedReconciliationAfterLostReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err = New(s, policies, nil)
+	g, err = New(s, policies, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestReceiptCannotCrossIndependentLedgers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		g, err := New(s, policies, requestKey)
+		g, err := New(s, policies, Options{RequestKey: requestKey})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +285,7 @@ func TestReceiptCannotCrossIndependentLedgers(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { s.Close() })
-		g, err = New(s, policies, requestKey)
+		g, err = New(s, policies, Options{RequestKey: requestKey})
 		if err != nil {
 			t.Fatal(err)
 		}

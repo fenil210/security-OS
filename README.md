@@ -52,7 +52,7 @@ Create a local operator configuration `proofgate.json`. Targets are fixed in thi
 }
 ```
 
-Generate two separate credentials and start the service.
+Generate separate operator, agent and request-encryption credentials, then start the service.
 
 ```sh
 export PG_ADMIN="$(openssl rand -hex 32)"
@@ -82,6 +82,21 @@ curl -sS http://127.0.0.1:8080/v1/invoke \
 The first acknowledged invocation returns its HTTP status, response SHA-256 and base64-encoded response bytes. Repeats return the persisted status and digest, not the response body. The ledger does not store raw arguments, results, or grant credentials in plaintext. An operator can inspect and revoke an unused grant with `POST /v1/revoke` and body `{"grant":"<grant>"}`.
 
 Use exactly the approved JSON representation. Insignificant whitespace is ignored; object order and number spelling are significant. Duplicate object keys are rejected.
+
+## Authenticate the downstream target
+
+For effectful tools, configure a dedicated gateway-to-target bearer credential. Add these fields to that tool in the operator configuration:
+
+```json
+"auth_token_env": "PG_TARGET",
+"credential_version": "payments-scope-v1"
+```
+
+Set `PG_TARGET` only in the gateway process environment and configure the downstream service to reject unauthenticated callers. Use a narrowly scoped service credential, never the agent or admin token. Missing or malformed target credentials fail startup. The gateway inserts the configured bearer only on the fixed target request; it does not forward the inbound Authorization header, follow redirects or use the environment HTTP proxy. Remote targets require HTTPS; plaintext is accepted only on literal loopback addresses.
+
+The policy digest includes the environment variable name and credential version, never the token value. Change the version whenever the downstream identity or permission scope changes; unchanged versions are for rotation of the same identity and scope. Changing the version invalidates unused grants under the old policy. Do not put credentials in target URLs, approval arguments, or tool responses.
+
+Run the gateway with an OS identity whose environment and ledger the agent process cannot read. An environment variable is not a sandbox if both processes share a privileged account. If an agent can invoke the target directly or read its credential, Proofgate cannot enforce the boundary.
 
 ## Connect a local MCP client
 

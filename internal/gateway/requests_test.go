@@ -25,7 +25,7 @@ func TestDurableEncryptedProposalRequiresExactReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := New(s, policies, key)
+	g, err := New(s, policies, Options{RequestKey: key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,14 +59,14 @@ func TestDurableEncryptedProposalRequiresExactReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	wrong, err := New(s, policies, bytes.Repeat([]byte{13}, 32))
+	wrong, err := New(s, policies, Options{RequestKey: bytes.Repeat([]byte{13}, 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = wrong.PendingRequests(); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("wrong key read: %v", err)
 	}
-	g, err = New(s, policies, key)
+	g, err = New(s, policies, Options{RequestKey: key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestRejectedOrExpiredProposalCannotBecomeAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	g, err := New(s, map[string]Policy{"write": policyForTest("http://127.0.0.1:1/effect")}, bytes.Repeat([]byte{1}, 32))
+	g, err := New(s, map[string]Policy{"write": policyForTest("http://127.0.0.1:1/effect")}, Options{RequestKey: bytes.Repeat([]byte{1}, 32)})
 	if err != nil {
 		t.Fatal(err)
 	}

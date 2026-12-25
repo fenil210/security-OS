@@ -9,7 +9,7 @@ Proofgate is a developer-operated boundary for tool-using agents. It evaluates a
 - **Evidence:** decision record, dispatch attempt, downstream receipt, and independently observed test effect.
 - **Availability:** a denied, interrupted or uncertain request must not be reported as successfully completed.
 
-Agent-generated arguments, tool output and other external text are data. They cannot elevate authority. An upstream adapter must authenticate the actor; the JSON field `actor` on a caller-provided request is not proof of identity. The gateway owns decisions and grant consumption. A downstream tool must enforce its own permissions; callers that bypass the gateway remain outside the assurance boundary.
+Agent-generated arguments, tool output and other external text are data. They cannot elevate authority. An upstream adapter must authenticate the actor; the JSON field `actor` on a caller-provided request is not proof of identity. The gateway owns decisions and grant consumption. A downstream tool must enforce its own permissions; callers that bypass the gateway remain outside the assurance boundary. A dedicated process-held target bearer can restrict access to the gateway. The agent and operator credentials are not forwarded downstream. The operator must isolate the gateway process and credential from the agent.
 
 ## Execution outcomes
 
@@ -44,7 +44,7 @@ A disconnected HTTP response is not proof of failure. A process crash between do
 
 ## Acceptance suite (independent end-to-end)
 
-This table defines desired acceptance conditions, not a claim that every case has passed. The current executable test covers actor/argument mismatch, concurrent reservation, interruption after commit before reply, restart, no duplicate observed effect, and checkpoint verification. Go tests cover policy constraints, expiration, revocation, HTTP response loss, and corrupt ledger rejection. Other cases are future work.
+This table defines desired acceptance conditions, not a claim that every case has passed. The current executable test covers direct target authentication, credential isolation, actor/argument mismatch, concurrent reservation, interruption after commit before reply, restart, no duplicate observed effect, and checkpoint verification. Go tests cover policy constraints, expiration, revocation, HTTP response loss, and corrupt ledger rejection. Other cases are future work.
 
 | Case | Expected decision / outcome | Witness |
 |---|---|---|
@@ -66,4 +66,4 @@ For timing tests use deterministic barriers to place operations at the intended 
 ## Product roadmap
 
 Current implementation: agent-originated pending request with encrypted arguments and explicit operator review, or operator-defined tool policy -> opaque grant -> durable reservation -> HTTP dispatch -> acknowledged or unknown -> ledger inspection. The compiled executable test independently observes synthetic effects during concurrent repeats and after a SIGKILL between downstream commit and reply. Optional Ed25519 target receipts reconcile unknown outcomes under explicit operator review. No generic exactly-once guarantee.
-Next: credential isolation, reusable scenario packs, evidence export, an inspectable timeline and policy diffs. Advance only when the previous boundary is measured and verified. 
+Next: reusable scenario packs, evidence export, an inspectable timeline and policy diffs. Advance only when the previous boundary is measured and verified. 
