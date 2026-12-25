@@ -20,6 +20,8 @@ import (
 type State string
 
 const (
+	Pending      State = "pending"
+	Rejected     State = "rejected"
 	Available    State = "available"
 	Revoked      State = "revoked"
 	Reserved     State = "reserved"
@@ -39,13 +41,14 @@ type Grant struct {
 }
 
 type event struct {
-	Sequence   uint64  `json:"sequence"`
-	Previous   string  `json:"previous"`
-	Kind       string  `json:"kind"`
-	Key        string  `json:"grant_sha256,omitempty"`
-	Grant      *Grant  `json:"grant,omitempty"`
-	AtUnixNano int64   `json:"at_unix_nano"`
-	Denial     *Denial `json:"denial,omitempty"`
+	Sequence   uint64    `json:"sequence"`
+	Previous   string    `json:"previous"`
+	Kind       string    `json:"kind"`
+	Key        string    `json:"grant_sha256,omitempty"`
+	Grant      *Grant    `json:"grant,omitempty"`
+	AtUnixNano int64     `json:"at_unix_nano"`
+	Denial     *Denial   `json:"denial,omitempty"`
+	Proposal   *proposal `json:"proposal,omitempty"`
 }
 
 type record struct {
@@ -64,13 +67,14 @@ func recordHash(e event) string {
 }
 
 type Store struct {
-	mu       sync.Mutex
-	file     *os.File
-	grants   map[string]Grant
-	seq      uint64
-	head     string
-	poisoned bool
-	denials  map[DenialReason]int
+	mu        sync.Mutex
+	file      *os.File
+	grants    map[string]Grant
+	seq       uint64
+	head      string
+	poisoned  bool
+	denials   map[DenialReason]int
+	proposals map[string]proposal
 }
 
 // Open acquires an exclusive OS file lock. The ledger belongs to one gateway
@@ -79,6 +83,15 @@ func Open(path string) (*Store, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0600)
 	if err != nil {
 		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		f.Close()
+		return nil, errors.New("ledger must be a private regular file (mode 0600)")
 	}
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
@@ -95,7 +108,7 @@ func Open(path string) (*Store, error) {
 		f.Close()
 		return nil, fmt.Errorf("sync ledger directory: %w", err)
 	}
-	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int)}
+	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal)}
 	if err = s.replay(); err != nil {
 		f.Close()
 		return nil, err
@@ -131,7 +144,7 @@ func (s *Store) replay() error {
 		return err
 	}
 	scan := bufio.NewScanner(s.file)
-	scan.Buffer(make([]byte, 4096), 64*1024)
+	scan.Buffer(make([]byte, 4096), 256*1024)
 	for scan.Scan() {
 		var r record
 		if err = json.Unmarshal(scan.Bytes(), &r); err != nil {
@@ -151,8 +164,12 @@ func (s *Store) replay() error {
 
 func (s *Store) validateTransition(kind, key string, g Grant) error {
 	old, exists := s.grants[key]
-	if kind == "issue" {
-		if exists || g.State != Available || g.Actor == "" || g.Tool == "" || g.ArgsHash == "" || g.PolicyHash == "" || g.ExpiresAt <= 0 {
+	if kind == "issue" || kind == "propose" {
+		expected := Available
+		if kind == "propose" {
+			expected = Pending
+		}
+		if exists || g.State != expected || g.Actor == "" || g.Tool == "" || g.ArgsHash == "" || g.PolicyHash == "" || g.ExpiresAt <= 0 {
 			return errors.New("invalid issue")
 		}
 		return nil
@@ -161,6 +178,14 @@ func (s *Store) validateTransition(kind, key string, g Grant) error {
 		return errors.New("grant binding changed")
 	}
 	switch kind {
+	case "approve":
+		if old.State == Pending && g.State == Available {
+			return nil
+		}
+	case "reject":
+		if old.State == Pending && g.State == Rejected {
+			return nil
+		}
 	case "revoke":
 		if old.State == Available && g.State == Revoked {
 			return nil
@@ -219,7 +244,7 @@ func (s *Store) validateEvent(e event) error {
 		return errors.New("missing event timestamp")
 	}
 	if e.Kind == "deny" {
-		if e.Denial == nil || !e.Denial.Reason.valid() || e.Grant != nil || e.Key != "" {
+		if e.Denial == nil || !e.Denial.Reason.valid() || e.Grant != nil || e.Key != "" || e.Proposal != nil {
 			return errors.New("invalid denial")
 		}
 		return nil
@@ -231,6 +256,13 @@ func (s *Store) validateEvent(e event) error {
 	if err != nil || len(d) != sha256.Size {
 		return errors.New("invalid grant identifier")
 	}
+	if e.Kind == "propose" {
+		if e.Proposal == nil || digest([]byte(e.Proposal.ID)) != e.Key || len(e.Proposal.Sealed) < 16 || e.Proposal.TTLSeconds <= 0 {
+			return errors.New("invalid proposal")
+		}
+	} else if e.Proposal != nil {
+		return errors.New("unexpected proposal")
+	}
 	return s.validateTransition(e.Kind, e.Key, *e.Grant)
 }
 
@@ -240,6 +272,14 @@ func (s *Store) apply(r record) {
 		s.denials[e.Denial.Reason]++
 	} else {
 		s.grants[e.Key] = *e.Grant
+		if e.Proposal != nil {
+			s.proposals[e.Key] = *e.Proposal
+		}
+		if e.Kind == "approve" || e.Kind == "reject" {
+			p := s.proposals[e.Key]
+			p.Sealed = nil
+			s.proposals[e.Key] = p
+		}
 	}
 	s.seq = e.Sequence
 	s.head = r.Hash
@@ -254,12 +294,13 @@ const (
 	DeniedMissingGrant     DenialReason = "missing_grant"
 	DeniedBinding          DenialReason = "binding_mismatch"
 	DeniedRevoked          DenialReason = "revoked"
+	DeniedRejected         DenialReason = "rejected"
 	DeniedExpired          DenialReason = "expired"
 )
 
 func (r DenialReason) valid() bool {
 	switch r {
-	case DeniedUnknownTool, DeniedInvalidArguments, DeniedPolicy, DeniedMissingGrant, DeniedBinding, DeniedRevoked, DeniedExpired:
+	case DeniedUnknownTool, DeniedInvalidArguments, DeniedPolicy, DeniedMissingGrant, DeniedBinding, DeniedRevoked, DeniedRejected, DeniedExpired:
 		return true
 	}
 	return false
@@ -309,7 +350,7 @@ func Inspect(path string) (Report, error) {
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
 		return Report{}, fmt.Errorf("stop the gateway before inspection: %w", err)
 	}
-	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int)}
+	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal)}
 	if err = s.replay(); err != nil {
 		return Report{}, err
 	}

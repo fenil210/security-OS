@@ -178,5 +178,72 @@ func (g *Gateway) Handler(c Credentials) (http.Handler, error) {
 		write(w, result)
 	})
 
+	// Agents can ask for approval, never approve a request.
+	m.HandleFunc("POST /v1/requests", func(w http.ResponseWriter, r *http.Request) {
+		actor := actors[hash(r)]
+		if actor == "" {
+			unauthorized(w)
+			return
+		}
+		var in struct {
+			Tool       string          `json:"tool"`
+			RequestKey string          `json:"request_key"`
+			Args       json.RawMessage `json:"args"`
+			TTLSeconds int64           `json:"ttl_seconds"`
+		}
+		if !read(w, r, &in) {
+			return
+		}
+		if in.TTLSeconds <= 0 || in.TTLSeconds > 86400 {
+			http.Error(w, "ttl_seconds must be 1-86400", 400)
+			return
+		}
+		result, err := g.Propose(actor, in.Tool, in.RequestKey, in.Args, time.Duration(in.TTLSeconds)*time.Second)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		write(w, result)
+	})
+	m.HandleFunc("GET /v1/requests", func(w http.ResponseWriter, r *http.Request) {
+		if !admin(r) {
+			unauthorized(w)
+			return
+		}
+		requests, err := g.PendingRequests()
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		write(w, requests)
+	})
+	m.HandleFunc("POST /v1/decide", func(w http.ResponseWriter, r *http.Request) {
+		if !admin(r) {
+			unauthorized(w)
+			return
+		}
+		var in struct {
+			ID         string `json:"request_id"`
+			ArgsHash   string `json:"args_sha256"`
+			PolicyHash string `json:"policy_sha256"`
+			Decision   string `json:"decision"`
+		}
+		if !read(w, r, &in) {
+			return
+		}
+		if in.Decision != "approve" && in.Decision != "reject" {
+			http.Error(w, "decision must be approve or reject", 400)
+			return
+		}
+		state, err := g.Decide(in.ID, in.ArgsHash, in.PolicyHash, in.Decision == "approve")
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		write(w, struct {
+			State State `json:"state"`
+		}{state})
+	})
+
 	return m, nil
 }

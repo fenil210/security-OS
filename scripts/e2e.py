@@ -50,8 +50,8 @@ def main(binary):
     target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Witness)
     thread = threading.Thread(target=target.serve_forever, daemon=True)
     thread.start()
-    admin, alice, bob = (secrets.token_hex(32) for _ in range(3))
-    env = dict(os.environ, PG_ADMIN=admin, PG_ALICE=alice, PG_BOB=bob)
+    admin, alice, bob, request_key = (secrets.token_hex(32) for _ in range(4))
+    env = dict(os.environ, PG_ADMIN=admin, PG_ALICE=alice, PG_BOB=bob, PG_REQUEST_KEY=request_key, PROOFGATE_ADMIN_TOKEN=admin)
     process = None
     try:
         with tempfile.TemporaryDirectory() as d:
@@ -60,6 +60,7 @@ def main(binary):
             config = root / "config.json"
             config.write_text(json.dumps({
                 "admin_token_env": "PG_ADMIN",
+                "request_key_env": "PG_REQUEST_KEY",
                 "agent_token_envs": {"alice": "PG_ALICE", "bob": "PG_BOB"},
                 "tools": {"write": {"url": f"http://127.0.0.1:{target.server_port}/effect", "actors": ["alice","bob"], "max_ttl_seconds": 3600, "max_argument_bytes": 4096}}
             }))
@@ -112,6 +113,15 @@ def main(binary):
                        for code, result in results)
             with Witness.lock:
                 assert Witness.effects == [{"operation_id":"baseline", "value":1}]
+            proposal = {"tool":"write","request_key":"e2e-review-01","ttl_seconds":3600,
+                        "args":{"operation_id":"private-pending-marker","value":1}}
+            status, pending = post("/v1/requests", alice, proposal)
+            assert status == 200 and pending["state"] == "pending"
+            proposal_id = pending["request_id"]
+            assert post("/v1/requests", alice, proposal) == (200,pending)
+            requested = {"tool":"write","grant":proposal_id,"args":proposal["args"]}
+            assert post("/v1/invoke",alice,requested)[1]["state"] == "pending"
+            assert b"private-pending-marker" not in ledger.read_bytes()
             process.terminate()
             assert process.wait(timeout=25) == 0
             process = None
@@ -119,6 +129,19 @@ def main(binary):
             anchor_path.write_text(cmd("anchor", "--ledger", str(ledger)))
 
             process = start()
+            # Pending encrypted arguments survive a real restart. The actual
+            # operator CLI shows the reviewed request and requires confirmation.
+            inbox = subprocess.run([binary,"requests","--gateway",url],env=env,check=True,capture_output=True,text=True)
+            views = json.loads(inbox.stdout)
+            assert len(views)==1 and views[0]["request_id"]==proposal_id
+            assert json.loads(views[0]["args_json"])==proposal["args"]
+            approval = [binary,"approve","--gateway",url,"--request-id",proposal_id]
+            cancelled = subprocess.run(approval,env=env,input="cancel\n",capture_output=True,text=True)
+            assert cancelled.returncode!=0
+            assert post("/v1/status",alice,{"grant":proposal_id})[1]["state"]=="pending"
+            approved = subprocess.run(approval,env=env,input="approve\n",check=True,capture_output=True,text=True)
+            assert json.loads(approved.stdout)["state"]=="available"
+            assert post("/v1/invoke",alice,requested)[1]["state"]=="acknowledged"
             payload = issue({"operation_id": "crash", "value": 1})
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
                 pending = executor.submit(post, "/v1/invoke", alice, payload)
@@ -139,22 +162,23 @@ def main(binary):
             with Witness.lock:
                 assert Witness.effects == [
                     {"operation_id":"baseline", "value":1},
+                    {"operation_id":"private-pending-marker", "value":1},
                     {"operation_id":"crash", "value":1}]
             process.terminate()
             assert process.wait(timeout=25) == 0
             process = None
             report = json.loads(cmd("inspect", "--ledger", str(ledger)))
-            assert report["grants_by_state"] == {"acknowledged":1,"unknown":1}, report
+            assert report["grants_by_state"] == {"acknowledged":2,"unknown":1}, report
             assert report["denials_by_reason"] == {"binding_mismatch":2}, report
             assert json.loads(cmd("verify-anchor", "--ledger", str(ledger), "--anchor", str(anchor_path)))["anchored_prefix"] == "verified"
             data = ledger.read_bytes()
-            assert all(secret.encode() not in data for secret in (admin,alice,bob,payload["grant"]))
+            assert all(secret.encode() not in data for secret in (admin,alice,bob,request_key,payload["grant"],"private-pending-marker"))
             corrupt = root / "truncated.ndjson"
             corrupt.write_bytes(data[:10])
             rejected = subprocess.run([binary,"verify-anchor","--ledger",str(corrupt),"--anchor",str(anchor_path)],
                                       capture_output=True)
             assert rejected.returncode != 0
-            print("PASS: actor and argument binding; concurrent retry; actual process kill after independent target commit; restart preserves unknown; no repeat effect; prefix checkpoint and truncation rejection")
+            print("PASS: actor and argument binding; concurrent retry; encrypted proposal survives restart and operator confirms exact request; actual process kill after independent target commit; restart preserves unknown; no repeat effect; prefix checkpoint and truncation rejection")
             print(json.dumps(report, indent=2))
     finally:
         Witness.release.set()

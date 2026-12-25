@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -28,11 +29,13 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: proofgate serve|mcp|inspect|anchor|verify-anchor")
+		return errors.New("usage: proofgate serve|mcp|requests|approve|reject|inspect|anchor|verify-anchor")
 	}
 	switch args[0] {
 	case "serve":
 		return serve(args[1:])
+	case "requests", "approve", "reject":
+		return operatorCommand(args[0], args[1:])
 	case "mcp":
 		flags := flag.NewFlagSet("mcp", flag.ContinueOnError)
 		base := flags.String("gateway", "http://127.0.0.1:8080", "running loopback gateway origin")
@@ -127,6 +130,7 @@ type config struct {
 	AdminTokenEnv  string                    `json:"admin_token_env"`
 	AgentTokenEnvs map[string]string         `json:"agent_token_envs"`
 	Tools          map[string]gateway.Policy `json:"tools"`
+	RequestKeyEnv  string                    `json:"request_key_env,omitempty"`
 }
 
 func serve(args []string) error {
@@ -160,7 +164,23 @@ func serve(args []string) error {
 		return err
 	}
 	defer s.Close()
-	g, err := gateway.New(s, cfg.Tools)
+	var requestKey []byte
+	if cfg.RequestKeyEnv != "" {
+		rawKey := os.Getenv(cfg.RequestKeyEnv)
+		if rawKey == c.Admin {
+			return errors.New("request encryption key must differ from operator credential")
+		}
+		for _, token := range c.Agents {
+			if rawKey == token {
+				return errors.New("request encryption key must differ from agent credentials")
+			}
+		}
+		requestKey, err = hex.DecodeString(rawKey)
+		if err != nil || len(requestKey) != 32 {
+			return errors.New("request_key_env must provide a 32-byte hex key")
+		}
+	}
+	g, err := gateway.New(s, cfg.Tools, requestKey)
 	if err != nil {
 		return err
 	}

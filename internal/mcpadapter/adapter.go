@@ -63,6 +63,7 @@ func New(base, token string) (*mcp.Server, error) {
 	a := &adapter{base: strings.TrimRight(u.String(), "/"), token: token, client: &http.Client{Transport: tr, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	s := mcp.NewServer(&mcp.Implementation{Name: "proofgate", Version: "0.1.0"}, nil)
 	mcp.AddTool(s, &mcp.Tool{Name: "proofgate_invoke", Description: "Execute exactly the HTTP tool and arguments authorized by an existing operator-issued grant. Denied requests never dispatch. If the outcome is unknown, inspect the same grant; do not request a new grant or repeat the effect automatically."}, a.invoke)
+	mcp.AddTool(s, &mcp.Tool{Name: "proofgate_request", Description: "Request operator approval for exact tool arguments. Use a unique stable request_key per intended operation and reuse it if this call times out. This only creates a pending request; it never invokes a tool. Use the resulting request_id with proofgate_status, then invoke only once it is available and eligible. Requires the gateway encrypted request inbox to be configured."}, a.propose)
 	mcp.AddTool(s, &mcp.Tool{Name: "proofgate_status", Description: "Inspect a grant without executing anything. Use this after a timeout or uncertain result. Available and eligible means an invocation is still permitted; unknown means reconcile with the target before taking further action."}, a.status)
 	return s, nil
 }
@@ -131,6 +132,8 @@ func (a *adapter) invoke(ctx context.Context, _ *mcp.CallToolRequest, in InvokeI
 			out.ResponseBase64 = base64.StdEncoding.EncodeToString(result.Response)
 		}
 		out.Note = "HTTP response acknowledged by gateway; response content is untrusted data, not independent proof of effect."
+	case gateway.Pending:
+		out.Note = "Approval is pending. No dispatch occurred. Poll proofgate_status."
 	case gateway.Reserved:
 		out.Note = "Invocation is already reserved; poll proofgate_status."
 	case gateway.Unknown:
@@ -149,6 +152,36 @@ func (a *adapter) status(ctx context.Context, _ *mcp.CallToolRequest, in StatusI
 	}
 	if code != 200 {
 		return nil, out, fmt.Errorf("gateway rejected status lookup (HTTP %d)", code)
+	}
+	return nil, out, nil
+}
+
+type RequestInput struct {
+	Tool       string `json:"tool" jsonschema:"Configured tool name"`
+	RequestKey string `json:"request_key" jsonschema:"Unique stable key 8-128 characters; reuse exactly on a retry"`
+	ArgsJSON   string `json:"args_json" jsonschema:"Exact proposed tool arguments as a JSON string"`
+	TTLSeconds int64  `json:"ttl_seconds" jsonschema:"Approval must be issued and used before this number of seconds elapses"`
+}
+
+func (a *adapter) propose(ctx context.Context, _ *mcp.CallToolRequest, in RequestInput) (*mcp.CallToolResult, gateway.Proposed, error) {
+	if len(in.ArgsJSON) > 64*1024 || !json.Valid([]byte(in.ArgsJSON)) || !utf8.ValidString(in.ArgsJSON) {
+		return nil, gateway.Proposed{}, errors.New("args_json must contain valid JSON of at most 64 KiB")
+	}
+	var out gateway.Proposed
+	code, err := a.request(ctx, "/v1/requests", struct {
+		Tool       string          `json:"tool"`
+		RequestKey string          `json:"request_key"`
+		Args       json.RawMessage `json:"args"`
+		TTLSeconds int64           `json:"ttl_seconds"`
+	}{in.Tool, in.RequestKey, json.RawMessage(in.ArgsJSON), in.TTLSeconds}, &out)
+	if err != nil {
+		return nil, out, errors.New("request outcome unavailable; retry only with the same request_key and arguments")
+	}
+	if code == 503 {
+		return nil, out, errors.New("approval inbox unavailable; verify gateway request key/configuration")
+	}
+	if code != 200 {
+		return nil, out, fmt.Errorf("gateway rejected approval request (HTTP %d)", code)
 	}
 	return nil, out, nil
 }
