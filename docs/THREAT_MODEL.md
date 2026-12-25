@@ -18,7 +18,7 @@ Agent-generated arguments, tool output and other external text are data. They ca
 | Denied | No dispatch through the gateway was authorized. The failed invocation is audited if the caller is authenticated. |
 | Reserved | Authorization was checked and a durable attempt was reserved. No success asserted. |
 | Acknowledged | A complete 2xx HTTP response was received and its digest recorded. The response alone does not prove the effect. |
-| Definitive failure (planned) | Only a trusted downstream reconciliation mechanism can establish that the operation did not commit. Currently non-2xx and incomplete replies are unknown. |
+| Reconciled applied / not applied | A verified statement from the historically pinned target key asserts the outcome for this operation. The target’s honesty remains a trust assumption. |
 | Unknown | Dispatch may have reached the target; outcome cannot be established. Do not automatically re-execute a non-idempotent operation. |
 
 A disconnected HTTP response is not proof of failure. A process crash between downstream commit and local receipt persistence creates ambiguity. A gateway can prevent duplicate local reservations, but cannot ensure arbitrary remote side effects execute exactly once. Use an explicitly supported downstream idempotency key and reconciliation, or co-commit the side effect and receipt in the same transaction when that is possible. In other cases preserve uncertainty and require reconciliation before retry.
@@ -28,10 +28,10 @@ A disconnected HTTP response is not proof of failure. A process crash between do
 1. An authorization decision applies to one authenticated actor, stable target identity, operation, exact whitespace-normalized JSON representation, declared policy snapshot and grant scope. Mutation or identity mismatch cannot consume a grant.
 2. A single-use grant can reserve at most one execution attempt, regardless of concurrent requests. Revocation and reservation are ordered at one durable authority boundary. Specify what happens to already-reserved attempts on revocation; do not promise a remote cancellation after dispatch.
 3. Expired unused grants fail closed under an explicit clock; a missing or malformed credential is not an allow. A consumed grant may return its existing state after expiry, but cannot dispatch again.
-4. A duplicate invocation using the same grant and bound arguments returns the recorded status without repeating dispatch. A changed binding is rejected. Reconciliation is future work.
+4. A duplicate invocation using the same grant and bound arguments returns the recorded status without repeating dispatch. A changed binding is rejected. A verified target statement may reconcile an unknown outcome without any further dispatch.
 5. The observed downstream effect count is independent of the gateway's assertion of success. A successful receipt alone is insufficient to prove no other effects happened.
 6. The record chain detects internal inconsistency. An independently retained byte-prefix checkpoint detects changes to its anchored prefix, including rewrites or truncation. Without that checkpoint, a privileged writer can rewrite or truncate the chain. Report cryptographic limits explicitly.
-7. Unavailable authority state or invalid scenario data cannot produce a pass. Future receipt signatures must be verified before accepting reconciliation. A missing observation is inconclusive, not a successful test.
+7. Unavailable authority state or invalid scenario data cannot produce a pass. Target signatures must be verified against the historically pinned public key before accepting reconciliation. A signature proves authorship, not the target’s honesty. A missing observation is inconclusive, not a successful test.
 
 ## Trust assumptions
 
@@ -65,5 +65,5 @@ For timing tests use deterministic barriers to place operations at the intended 
 
 ## Product roadmap
 
-Current implementation: agent-originated pending request with encrypted arguments and explicit operator review, or operator-defined tool policy -> opaque grant -> durable reservation -> HTTP dispatch -> acknowledged or unknown -> ledger inspection. The compiled executable test independently observes synthetic effects during concurrent repeats and after a SIGKILL between downstream commit and reply. No remote receipt reconciliation or generic exactly-once guarantee.
-Next: independently signed reconciliation receipts, reusable scenario packs, evidence export, an inspectable timeline and policy diffs. Advance only when the previous boundary is measured and verified. 
+Current implementation: agent-originated pending request with encrypted arguments and explicit operator review, or operator-defined tool policy -> opaque grant -> durable reservation -> HTTP dispatch -> acknowledged or unknown -> ledger inspection. The compiled executable test independently observes synthetic effects during concurrent repeats and after a SIGKILL between downstream commit and reply. Optional Ed25519 target receipts reconcile unknown outcomes under explicit operator review. No generic exactly-once guarantee.
+Next: credential isolation, reusable scenario packs, evidence export, an inspectable timeline and policy diffs. Advance only when the previous boundary is measured and verified. 

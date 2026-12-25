@@ -122,7 +122,7 @@ func (g *Gateway) Propose(actor, tool, clientKey string, args json.RawMessage, t
 	if pending >= maxPending {
 		return Proposed{}, errors.New("pending approval capacity reached")
 	}
-	a := Grant{Actor: actor, Tool: tool, ArgsHash: digest(b), PolicyHash: policy.hash, ExpiresAt: now.Add(ttl).UnixNano(), State: Pending}
+	a := Grant{Actor: actor, Tool: tool, ArgsHash: digest(b), PolicyHash: policy.hash, ReceiptPublicKey: policy.ReceiptPublicKey, ExpiresAt: now.Add(ttl).UnixNano(), State: Pending}
 	sealed, err := g.seal(id, a, b)
 	if err != nil {
 		return Proposed{}, err

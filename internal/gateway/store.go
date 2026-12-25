@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fenil210/security-OS/receipt"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,35 +21,40 @@ import (
 type State string
 
 const (
-	Pending      State = "pending"
-	Rejected     State = "rejected"
-	Available    State = "available"
-	Revoked      State = "revoked"
-	Reserved     State = "reserved"
-	Acknowledged State = "acknowledged"
-	Unknown      State = "unknown"
+	Pending              State = "pending"
+	Rejected             State = "rejected"
+	Available            State = "available"
+	Revoked              State = "revoked"
+	Reserved             State = "reserved"
+	Acknowledged         State = "acknowledged"
+	Unknown              State = "unknown"
+	ReconciledApplied    State = "reconciled_applied"
+	ReconciledNotApplied State = "reconciled_not_applied"
 )
 
 type Grant struct {
-	Actor        string `json:"actor"`
-	Tool         string `json:"tool"`
-	ArgsHash     string `json:"args_sha256"`
-	PolicyHash   string `json:"policy_sha256"`
-	ExpiresAt    int64  `json:"expires_at_unix_nano"`
-	State        State  `json:"state"`
-	HTTPStatus   int    `json:"http_status,omitempty"`
-	ResponseHash string `json:"response_sha256,omitempty"`
+	Actor            string `json:"actor"`
+	Tool             string `json:"tool"`
+	ArgsHash         string `json:"args_sha256"`
+	PolicyHash       string `json:"policy_sha256"`
+	ExpiresAt        int64  `json:"expires_at_unix_nano"`
+	State            State  `json:"state"`
+	HTTPStatus       int    `json:"http_status,omitempty"`
+	ResponseHash     string `json:"response_sha256,omitempty"`
+	ReceiptPublicKey string `json:"receipt_public_key,omitempty"`
+	ReceiptHash      string `json:"receipt_sha256,omitempty"`
 }
 
 type event struct {
-	Sequence   uint64    `json:"sequence"`
-	Previous   string    `json:"previous"`
-	Kind       string    `json:"kind"`
-	Key        string    `json:"grant_sha256,omitempty"`
-	Grant      *Grant    `json:"grant,omitempty"`
-	AtUnixNano int64     `json:"at_unix_nano"`
-	Denial     *Denial   `json:"denial,omitempty"`
-	Proposal   *proposal `json:"proposal,omitempty"`
+	Sequence   uint64          `json:"sequence"`
+	Previous   string          `json:"previous"`
+	Kind       string          `json:"kind"`
+	Key        string          `json:"grant_sha256,omitempty"`
+	Grant      *Grant          `json:"grant,omitempty"`
+	AtUnixNano int64           `json:"at_unix_nano"`
+	Denial     *Denial         `json:"denial,omitempty"`
+	Proposal   *proposal       `json:"proposal,omitempty"`
+	Receipt    *receipt.Signed `json:"receipt,omitempty"`
 }
 
 type record struct {
@@ -172,12 +178,27 @@ func (s *Store) validateTransition(kind, key string, g Grant) error {
 		if exists || g.State != expected || g.Actor == "" || g.Tool == "" || g.ArgsHash == "" || g.PolicyHash == "" || g.ExpiresAt <= 0 {
 			return errors.New("invalid issue")
 		}
+		if g.ReceiptHash != "" {
+			return errors.New("new grant has a receipt")
+		}
+		if g.ReceiptPublicKey != "" {
+			if _, err := receipt.PublicKey(g.ReceiptPublicKey); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
-	if !exists || old.Actor != g.Actor || old.Tool != g.Tool || old.ArgsHash != g.ArgsHash || old.PolicyHash != g.PolicyHash || old.ExpiresAt != g.ExpiresAt {
+	if !exists || old.Actor != g.Actor || old.Tool != g.Tool || old.ArgsHash != g.ArgsHash || old.PolicyHash != g.PolicyHash || old.ExpiresAt != g.ExpiresAt || old.ReceiptPublicKey != g.ReceiptPublicKey {
 		return errors.New("grant binding changed")
 	}
+	if kind != "reconcile" && old.ReceiptHash != g.ReceiptHash {
+		return errors.New("receipt hash changed outside reconciliation")
+	}
 	switch kind {
+	case "reconcile":
+		if old.State == Unknown && (g.State == ReconciledApplied || g.State == ReconciledNotApplied) && old.HTTPStatus == g.HTTPStatus && old.ResponseHash == g.ResponseHash {
+			return nil
+		}
 	case "approve":
 		if old.State == Pending && g.State == Available {
 			return nil
@@ -244,7 +265,7 @@ func (s *Store) validateEvent(e event) error {
 		return errors.New("missing event timestamp")
 	}
 	if e.Kind == "deny" {
-		if e.Denial == nil || !e.Denial.Reason.valid() || e.Grant != nil || e.Key != "" || e.Proposal != nil {
+		if e.Denial == nil || !e.Denial.Reason.valid() || e.Grant != nil || e.Key != "" || e.Proposal != nil || e.Receipt != nil {
 			return errors.New("invalid denial")
 		}
 		return nil
@@ -262,6 +283,21 @@ func (s *Store) validateEvent(e event) error {
 		}
 	} else if e.Proposal != nil {
 		return errors.New("unexpected proposal")
+	}
+	if e.Kind == "reconcile" {
+		if e.Receipt == nil {
+			return errors.New("missing reconciliation receipt")
+		}
+		old, ok := s.grants[e.Key]
+		if !ok {
+			return errors.New("unknown reconciliation grant")
+		}
+		state, err := verifyReceipt(e.Key, old, *e.Receipt)
+		if err != nil || e.Grant.State != state || e.Grant.ReceiptHash != receipt.Digest(*e.Receipt) {
+			return errors.New("invalid reconciliation receipt")
+		}
+	} else if e.Receipt != nil {
+		return errors.New("unexpected receipt")
 	}
 	return s.validateTransition(e.Kind, e.Key, *e.Grant)
 }

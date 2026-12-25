@@ -10,6 +10,7 @@ An approved tool call can be changed in flight, retried after a timeout, or deli
 - A tool policy controls its allowed actors, maximum grant lifetime and argument size. An operator issues an expiring grant bound to that full policy, the authenticated agent and the exact JSON argument representation.
 - Proofgate reserves the grant in a synced local ledger before dispatch. A concurrent request cannot acquire the same grant a second time.
 - A successful HTTP response produces an `acknowledged` outcome. A lost reply, ambiguous error or interrupted reservation produces `unknown`, not an automatic retry.
+- For a cooperating target, a pinned Ed25519 public key lets the operator reconcile an unknown operation using a target-signed statement. Reconciliation cannot dispatch the tool again.
 - An operator can revoke an unused grant. Revocation cannot undo a call already reserved or dispatched.
 - Authenticated invocation denials are recorded with bounded reasons, without raw arguments or bearer tokens. A read-only ledger inspector checks the record chain and state transitions. An independently retained byte-prefix checkpoint detects changes to that prefix.
 
@@ -116,6 +117,35 @@ PROOFGATE_TEST_BINARY="$PWD/proofgate" go test -count=1 ./internal/mcpadapter -r
 
 No claim of verified compatibility with any particular hosted assistant. The protocol integration uses the [official Go SDK](https://github.com/modelcontextprotocol/go-sdk) pinned in go.mod.
 
+## Reconcile an unknown operation
+
+For a target that can maintain its own durable evidence, optionally set `receipt_public_key` in the tool policy to the base64-encoded 32-byte Ed25519 public key. Keep the corresponding private key only in the target. The gateway sends `Proofgate-Operation-ID` and `Proofgate-Policy-SHA256` headers for such targets. These are correlation data, not credentials. The target must enforce its own authentication and compute the argument hash from the body it actually receives.
+
+After the target has durably established an operation's outcome, it can use the public [receipt package](receipt/receipt.go):
+
+```go
+signed, err := receipt.Sign(targetPrivateKey, receipt.Statement{
+    OperationID:       request.Header.Get("Proofgate-Operation-ID"),
+    ArgsSHA256:        receipt.SHA256(actualRequestBody),
+    PolicySHA256:      request.Header.Get("Proofgate-Policy-SHA256"),
+    Outcome:           receipt.Applied, // or receipt.NotApplied, if established
+    EvidenceSHA256:    receipt.SHA256(targetEvidenceRecord),
+    ObservedAtUnixNano: time.Now().UnixNano(),
+})
+```
+
+Save the signed receipt with the target's evidence; a lost HTTP response must not discard it. The operator obtains that statement independently, then:
+
+```sh
+./proofgate reconcile --receipt target-receipt.json
+```
+
+The CLI displays the statement and requires typing `reconcile`. The gateway verifies the signature against the historically pinned public key and checks operation, arguments and policy hashes. It only changes an unknown outcome to `reconciled_applied` or `reconciled_not_applied`. Both are terminal for the original grant. An identical reconciliation is idempotent; a different or forged receipt is rejected. The signed statement is preserved in the ledger and verified again on replay.
+
+The receipt is evidence of a target's signed assertion, not proof that the target was honest, that the timestamp was accurate, or that no other effects occurred. A compromised target key invalidates trust in its statements. Protect the historical policy/key pin and ledger with an independently retained checkpoint. Do not assert non-application merely because a target cannot find a response.
+
+The Go integration tests send real HTTP calls to an independent signing target, lose the responses, reopen the ledger, and reconcile both applied and not-applied outcomes. They reject the wrong signer, changed arguments, cross-operation use, a modified outcome, and a forged receipt even after its record hash is recomputed. The MCP integration exercises the compiled operator reconciliation command and read-only status.
+
 ## Inspect evidence
 
 Stop the gateway before inspection to obtain a stable file. Retain the anchor on an independent trusted system, not next to a file controlled by the same writer.
@@ -133,4 +163,4 @@ Verification checks the anchored prefix, not its appended suffix. Run `inspect` 
 
 The gateway binds credentials to actors and rejects caller-supplied actor identity. It accepts only explicit loopback listener addresses; targets use HTTPS or loopback HTTP, with redirects disabled. It does not provide TLS, an identity provider, a sandbox, a live policy editor, rate limiting, or a multi-process database. It fails closed on incomplete records rather than silently repairing a security ledger. Back up the ledger independently.
 
-Next: independently signed reconciliation receipts, exportable evidence reports, and wider protocol adapters. Each addition needs a real pass/fail test at its boundary.
+Next: downstream credential isolation, exportable evidence reports, and wider protocol adapters. Each addition needs a real pass/fail test at its boundary.

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"github.com/fenil210/security-OS/receipt"
 	"io"
 	"net/http"
 	"strings"
@@ -243,6 +244,26 @@ func (g *Gateway) Handler(c Credentials) (http.Handler, error) {
 		write(w, struct {
 			State State `json:"state"`
 		}{state})
+	})
+
+	m.HandleFunc("POST /v1/reconcile", func(w http.ResponseWriter, r *http.Request) {
+		if !admin(r) {
+			unauthorized(w)
+			return
+		}
+		var in receipt.Signed
+		if !read(w, r, &in) {
+			return
+		}
+		state, err := g.Reconcile(in)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		write(w, struct {
+			State       State  `json:"state"`
+			ReceiptHash string `json:"receipt_sha256"`
+		}{state, receipt.Digest(in)})
 	})
 
 	return m, nil
