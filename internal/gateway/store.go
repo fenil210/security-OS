@@ -43,6 +43,7 @@ type Grant struct {
 	ResponseHash     string `json:"response_sha256,omitempty"`
 	ReceiptPublicKey string `json:"receipt_public_key,omitempty"`
 	ReceiptHash      string `json:"receipt_sha256,omitempty"`
+	OperationID      string `json:"operation_id,omitempty"`
 }
 
 type event struct {
@@ -73,14 +74,15 @@ func recordHash(e event) string {
 }
 
 type Store struct {
-	mu        sync.Mutex
-	file      *os.File
-	grants    map[string]Grant
-	seq       uint64
-	head      string
-	poisoned  bool
-	denials   map[DenialReason]int
-	proposals map[string]proposal
+	mu         sync.Mutex
+	file       *os.File
+	grants     map[string]Grant
+	seq        uint64
+	head       string
+	poisoned   bool
+	denials    map[DenialReason]int
+	proposals  map[string]proposal
+	operations map[string]string
 }
 
 // Open acquires an exclusive OS file lock. The ledger belongs to one gateway
@@ -114,7 +116,7 @@ func Open(path string) (*Store, error) {
 		f.Close()
 		return nil, fmt.Errorf("sync ledger directory: %w", err)
 	}
-	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal)}
+	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal), operations: make(map[string]string)}
 	if err = s.replay(); err != nil {
 		f.Close()
 		return nil, err
@@ -178,8 +180,8 @@ func (s *Store) validateTransition(kind, key string, g Grant) error {
 		if exists || g.State != expected || g.Actor == "" || g.Tool == "" || g.ArgsHash == "" || g.PolicyHash == "" || g.ExpiresAt <= 0 {
 			return errors.New("invalid issue")
 		}
-		if g.ReceiptHash != "" {
-			return errors.New("new grant has a receipt")
+		if g.ReceiptHash != "" || g.OperationID != "" {
+			return errors.New("new grant has dispatch evidence")
 		}
 		if g.ReceiptPublicKey != "" {
 			if _, err := receipt.PublicKey(g.ReceiptPublicKey); err != nil {
@@ -190,6 +192,14 @@ func (s *Store) validateTransition(kind, key string, g Grant) error {
 	}
 	if !exists || old.Actor != g.Actor || old.Tool != g.Tool || old.ArgsHash != g.ArgsHash || old.PolicyHash != g.PolicyHash || old.ExpiresAt != g.ExpiresAt || old.ReceiptPublicKey != g.ReceiptPublicKey {
 		return errors.New("grant binding changed")
+	}
+	if kind == "reserve" && g.ReceiptPublicKey != "" {
+		b, err := hex.DecodeString(g.OperationID)
+		if err != nil || len(b) != sha256.Size || hex.EncodeToString(b) != g.OperationID || s.operations[g.OperationID] != "" {
+			return errors.New("invalid or reused operation identifier")
+		}
+	} else if old.OperationID != g.OperationID {
+		return errors.New("operation identifier changed")
 	}
 	if kind != "reconcile" && old.ReceiptHash != g.ReceiptHash {
 		return errors.New("receipt hash changed outside reconciliation")
@@ -292,7 +302,7 @@ func (s *Store) validateEvent(e event) error {
 		if !ok {
 			return errors.New("unknown reconciliation grant")
 		}
-		state, err := verifyReceipt(e.Key, old, *e.Receipt)
+		state, err := verifyReceipt(old, *e.Receipt)
 		if err != nil || e.Grant.State != state || e.Grant.ReceiptHash != receipt.Digest(*e.Receipt) {
 			return errors.New("invalid reconciliation receipt")
 		}
@@ -308,6 +318,9 @@ func (s *Store) apply(r record) {
 		s.denials[e.Denial.Reason]++
 	} else {
 		s.grants[e.Key] = *e.Grant
+		if e.Kind == "reserve" && e.Grant.OperationID != "" {
+			s.operations[e.Grant.OperationID] = e.Key
+		}
 		if e.Proposal != nil {
 			s.proposals[e.Key] = *e.Proposal
 		}
@@ -386,7 +399,7 @@ func Inspect(path string) (Report, error) {
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
 		return Report{}, fmt.Errorf("stop the gateway before inspection: %w", err)
 	}
-	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal)}
+	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal), operations: make(map[string]string)}
 	if err = s.replay(); err != nil {
 		return Report{}, err
 	}

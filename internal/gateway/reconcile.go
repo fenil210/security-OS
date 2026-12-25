@@ -6,9 +6,9 @@ import (
 	"github.com/fenil210/security-OS/receipt"
 )
 
-func verifyReceipt(key string, a Grant, r receipt.Signed) (State, error) {
+func verifyReceipt(a Grant, r receipt.Signed) (State, error) {
 	st := r.Statement
-	if a.ReceiptPublicKey == "" || st.OperationID != key || st.ArgsSHA256 != a.ArgsHash || st.PolicySHA256 != a.PolicyHash {
+	if a.ReceiptPublicKey == "" || a.OperationID == "" || st.OperationID != a.OperationID || st.ArgsSHA256 != a.ArgsHash || st.PolicySHA256 != a.PolicyHash {
 		return "", errors.New("receipt does not match the reserved grant")
 	}
 	pub, err := receipt.PublicKey(a.ReceiptPublicKey)
@@ -38,12 +38,12 @@ func (g *Gateway) Reconcile(r receipt.Signed) (State, error) {
 	if s.poisoned {
 		return "", ErrUnavailable
 	}
-	k := r.Statement.OperationID
+	k := s.operations[r.Statement.OperationID]
 	a, ok := s.grants[k]
 	if !ok {
 		return "", ErrDenied
 	}
-	state, err := verifyReceipt(k, a, r)
+	state, err := verifyReceipt(a, r)
 	if err != nil {
 		return "", ErrDenied
 	}

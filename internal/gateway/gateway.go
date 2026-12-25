@@ -219,7 +219,7 @@ func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args js
 	}
 	if a.State != Available {
 		s.mu.Unlock()
-		return resultFor(a, key, true, nil), nil
+		return resultFor(a, true, nil), nil
 	}
 	if g.now().UnixNano() >= a.ExpiresAt {
 		err = s.reject(actor, tool, token, DeniedExpired)
@@ -227,13 +227,21 @@ func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args js
 		return Result{}, err
 	}
 	a.State = Reserved
+	if a.ReceiptPublicKey != "" {
+		var id [32]byte
+		if _, err = rand.Read(id[:]); err != nil {
+			s.mu.Unlock()
+			return Result{}, err
+		}
+		a.OperationID = hex.EncodeToString(id[:])
+	}
 	if err = s.append("reserve", key, a); err != nil {
 		s.mu.Unlock()
 		return Result{}, err
 	}
 	s.mu.Unlock()
 	if a.ReceiptPublicKey != "" {
-		req.Header.Set("Proofgate-Operation-ID", key)
+		req.Header.Set("Proofgate-Operation-ID", a.OperationID)
 		req.Header.Set("Proofgate-Policy-SHA256", a.PolicyHash)
 	}
 	a.State = Unknown
@@ -256,7 +264,7 @@ func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args js
 	if err = s.append("finish", key, a); err != nil {
 		return Result{State: Unknown}, err
 	}
-	return resultFor(a, key, false, response), nil
+	return resultFor(a, false, response), nil
 }
 
 func (g *Gateway) reject(actor, tool, token string, reason DenialReason) error {
@@ -291,16 +299,12 @@ func (g *Gateway) Status(actor, token string) (GrantStatus, error) {
 	p, ok := g.policies[a.Tool]
 	eligible := a.State == Available && ok && p.hash == a.PolicyHash && g.now().UnixNano() < a.ExpiresAt
 	out := GrantStatus{State: a.State, ExpiresAt: a.ExpiresAt, Eligible: eligible, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, ReceiptHash: a.ReceiptHash}
-	if a.ReceiptPublicKey != "" {
-		out.OperationID = digest([]byte(token))
-	}
+	out.OperationID = a.OperationID
 	return out, nil
 }
 
-func resultFor(a Grant, key string, duplicate bool, response []byte) Result {
+func resultFor(a Grant, duplicate bool, response []byte) Result {
 	out := Result{State: a.State, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, Response: response, Duplicate: duplicate, ReceiptHash: a.ReceiptHash}
-	if a.ReceiptPublicKey != "" {
-		out.OperationID = key
-	}
+	out.OperationID = a.OperationID
 	return out
 }
