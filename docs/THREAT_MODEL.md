@@ -25,13 +25,13 @@ A disconnected HTTP response is not proof of failure. A process crash between do
 
 ## Invariants
 
-1. An authorization decision applies to one authenticated actor, stable target identity, operation, canonical input, declared policy snapshot and grant scope. Mutation or identity mismatch cannot consume a grant.
+1. An authorization decision applies to one authenticated actor, stable target identity, operation, exact whitespace-normalized JSON representation, declared policy snapshot and grant scope. Mutation or identity mismatch cannot consume a grant.
 2. A single-use grant can reserve at most one execution attempt, regardless of concurrent requests. Revocation and reservation are ordered at one durable authority boundary. Specify what happens to already-reserved attempts on revocation; do not promise a remote cancellation after dispatch.
 3. Expired unused grants fail closed under an explicit clock; a missing or malformed credential is not an allow. A consumed grant may return its existing state after expiry, but cannot dispatch again.
 4. A duplicate invocation using the same grant and bound arguments returns the recorded status without repeating dispatch. A changed binding is rejected. Reconciliation is future work.
 5. The observed downstream effect count is independent of the gateway's assertion of success. A successful receipt alone is insufficient to prove no other effects happened.
 6. The record chain detects internal inconsistency. An independently retained byte-prefix checkpoint detects changes to its anchored prefix, including rewrites or truncation. Without that checkpoint, a privileged writer can rewrite or truncate the chain. Report cryptographic limits explicitly.
-7. Failed signature verification, unavailable authority state, or invalid scenario data cannot produce a pass. A missing observation is inconclusive, not a successful test.
+7. Unavailable authority state or invalid scenario data cannot produce a pass. Future receipt signatures must be verified before accepting reconciliation. A missing observation is inconclusive, not a successful test.
 
 ## Trust assumptions
 
@@ -54,10 +54,10 @@ This table defines desired acceptance conditions, not a claim that every case ha
 | Wrong actor or target | denied | Zero new effects |
 | Expired or revoked grant | denied | Zero new effects |
 | Concurrent repeat of single-use grant | at most one reserved | At most one effect, and baseline proves one is possible |
-| Same idempotency key, altered input | denial/conflict | No second effect |
+| Same grant, altered input | denial/conflict | No second effect |
 | Interrupted before dispatch | known no execution if ordering proves it | Zero effects |
-| Interrupted after commit before reply | ambiguous or reconciled; never silently successful or blindly retried | One effect in idempotent fixture |
-| Restart after durable reservation | resumed or explicit uncertain status | No unverified repeated effect |
+| Interrupted after commit before reply | ambiguous or reconciled; never silently successful or blindly retried | One effect in independent non-idempotent fixture |
+| Restart after durable reservation | explicit uncertain status | No unverified repeated effect |
 | Missing witness evidence | inconclusive | Not available |
 | Corrupted/truncated ledger relative to saved checkpoint | verification failure | Independent saved digest |
 
