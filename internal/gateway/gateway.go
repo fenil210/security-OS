@@ -239,3 +239,28 @@ func (g *Gateway) reject(actor, tool, token string, reason DenialReason) error {
 	defer g.store.mu.Unlock()
 	return g.store.reject(actor, tool, token, reason)
 }
+
+// GrantStatus is a read-only description of the caller's grant. A grant may
+// still be available in the ledger but ineligible under current policy/expiry.
+type GrantStatus struct {
+	State        State  `json:"state"`
+	Eligible     bool   `json:"eligible"`
+	HTTPStatus   int    `json:"http_status,omitempty"`
+	ResponseHash string `json:"response_sha256,omitempty"`
+}
+
+func (g *Gateway) Status(actor, token string) (GrantStatus, error) {
+	s := g.store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.poisoned {
+		return GrantStatus{}, ErrUnavailable
+	}
+	a, ok := s.grants[digest([]byte(token))]
+	if !ok || a.Actor != actor {
+		return GrantStatus{}, ErrDenied
+	}
+	p, ok := g.policies[a.Tool]
+	eligible := a.State == Available && ok && p.hash == a.PolicyHash && g.now().UnixNano() < a.ExpiresAt
+	return GrantStatus{State: a.State, Eligible: eligible, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash}, nil
+}

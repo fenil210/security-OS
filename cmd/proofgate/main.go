@@ -17,6 +17,7 @@ import (
 
 	"github.com/fenil210/security-OS/internal/checkpoint"
 	"github.com/fenil210/security-OS/internal/gateway"
+	"github.com/fenil210/security-OS/internal/mcpadapter"
 )
 
 func main() {
@@ -27,11 +28,23 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: proofgate serve|inspect|anchor|verify-anchor")
+		return errors.New("usage: proofgate serve|mcp|inspect|anchor|verify-anchor")
 	}
 	switch args[0] {
 	case "serve":
 		return serve(args[1:])
+	case "mcp":
+		flags := flag.NewFlagSet("mcp", flag.ContinueOnError)
+		base := flags.String("gateway", "http://127.0.0.1:8080", "running loopback gateway origin")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("unexpected positional arguments")
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return mcpadapter.Run(ctx, *base, os.Getenv("PROOFGATE_AGENT_TOKEN"))
 	case "inspect", "anchor", "verify-anchor":
 		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		path := flags.String("ledger", "proofgate.ndjson", "ledger file")

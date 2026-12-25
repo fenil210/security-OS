@@ -15,7 +15,10 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
+      - run: go mod verify
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - run: go vet ./...
       - run: go test -race ./...
       - run: go build -o proofgate ./cmd/proofgate
+      - run: PROOFGATE_TEST_BINARY="$PWD/proofgate" go test -count=1 ./internal/mcpadapter -run TestOfficialMCPClientApprovalAndReadOnlyStatus
       - run: python3 scripts/e2e.py ./proofgate
