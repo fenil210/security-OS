@@ -34,17 +34,18 @@ const (
 )
 
 type Grant struct {
-	Actor            string `json:"actor"`
-	Tool             string `json:"tool"`
-	ArgsHash         string `json:"args_sha256"`
-	PolicyHash       string `json:"policy_sha256"`
-	ExpiresAt        int64  `json:"expires_at_unix_nano"`
-	State            State  `json:"state"`
-	HTTPStatus       int    `json:"http_status,omitempty"`
-	ResponseHash     string `json:"response_sha256,omitempty"`
-	ReceiptPublicKey string `json:"receipt_public_key,omitempty"`
-	ReceiptHash      string `json:"receipt_sha256,omitempty"`
-	OperationID      string `json:"operation_id,omitempty"`
+	Actor              string `json:"actor"`
+	Tool               string `json:"tool"`
+	ArgsHash           string `json:"args_sha256"`
+	PolicyHash         string `json:"policy_sha256"`
+	ExpiresAt          int64  `json:"expires_at_unix_nano"`
+	State              State  `json:"state"`
+	HTTPStatus         int    `json:"http_status,omitempty"`
+	ResponseHash       string `json:"response_sha256,omitempty"`
+	ResponseSuppressed bool   `json:"response_suppressed,omitempty"`
+	ReceiptPublicKey   string `json:"receipt_public_key,omitempty"`
+	ReceiptHash        string `json:"receipt_sha256,omitempty"`
+	OperationID        string `json:"operation_id,omitempty"`
 }
 
 type event struct {
@@ -211,13 +212,16 @@ func validateGrantShape(g Grant) error {
 	if g.HTTPStatus != 0 && (g.HTTPStatus < 100 || g.HTTPStatus > 999) {
 		return errors.New("invalid HTTP status")
 	}
+	if g.State != Acknowledged && g.ResponseSuppressed {
+		return errors.New("only acknowledged responses may be withheld")
+	}
 	switch g.State {
 	case Pending, Available, Rejected, Revoked, Reserved:
 		if g.HTTPStatus != 0 || g.ResponseHash != "" || g.ReceiptHash != "" {
 			return errors.New("undispatched or reserved grant has outcome evidence")
 		}
 	case Acknowledged:
-		if g.HTTPStatus < 200 || g.HTTPStatus >= 300 || !validDigest(g.ResponseHash) || g.ReceiptHash != "" {
+		if g.HTTPStatus < 200 || g.HTTPStatus >= 300 || (g.ResponseSuppressed && g.ResponseHash != "") || (!g.ResponseSuppressed && !validDigest(g.ResponseHash)) || g.ReceiptHash != "" {
 			return errors.New("acknowledged grant lacks complete response evidence")
 		}
 	case Unknown:

@@ -34,13 +34,14 @@ type Gateway struct {
 }
 
 type Result struct {
-	State        State  `json:"state"`
-	HTTPStatus   int    `json:"http_status,omitempty"`
-	ResponseHash string `json:"response_sha256,omitempty"`
-	Response     []byte `json:"response,omitempty"`
-	OperationID  string `json:"operation_id,omitempty"`
-	ReceiptHash  string `json:"receipt_sha256,omitempty"`
-	Duplicate    bool   `json:"duplicate"`
+	State              State  `json:"state"`
+	HTTPStatus         int    `json:"http_status,omitempty"`
+	ResponseHash       string `json:"response_sha256,omitempty"`
+	ResponseSuppressed bool   `json:"response_suppressed,omitempty"`
+	Response           []byte `json:"response,omitempty"`
+	OperationID        string `json:"operation_id,omitempty"`
+	ReceiptHash        string `json:"receipt_sha256,omitempty"`
+	Duplicate          bool   `json:"duplicate"`
 }
 
 // Options holds secrets resolved at the trusted process boundary.
@@ -284,7 +285,16 @@ func (g *Gateway) Invoke(ctx context.Context, actor, tool, token string, args js
 		resp.Body.Close()
 		if callErr == nil && err == nil && len(response) <= maxBody && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			a.State = Acknowledged
-			a.ResponseHash = digest(response)
+			// Defensive guard against a target accidentally echoing the
+			// exact bearer we sent. Do not expose the body or a digest
+			// that could be a hash of the credential itself. This is not
+			// a general detector for transformed secrets.
+			if policy.bearer != "" && bytes.Contains(response, []byte(policy.bearer)) {
+				a.ResponseSuppressed = true
+				response = nil
+			} else {
+				a.ResponseHash = digest(response)
+			}
 		} else {
 			response = nil
 		}
@@ -307,13 +317,14 @@ func (g *Gateway) reject(actor, tool, token string, reason DenialReason) error {
 // GrantStatus is a read-only description of the caller's grant. A grant may
 // still be available in the ledger but ineligible under current policy/expiry.
 type GrantStatus struct {
-	State        State  `json:"state"`
-	ExpiresAt    int64  `json:"expires_at_unix_nano"`
-	Eligible     bool   `json:"eligible"`
-	HTTPStatus   int    `json:"http_status,omitempty"`
-	ResponseHash string `json:"response_sha256,omitempty"`
-	OperationID  string `json:"operation_id,omitempty"`
-	ReceiptHash  string `json:"receipt_sha256,omitempty"`
+	State              State  `json:"state"`
+	ExpiresAt          int64  `json:"expires_at_unix_nano"`
+	Eligible           bool   `json:"eligible"`
+	HTTPStatus         int    `json:"http_status,omitempty"`
+	ResponseHash       string `json:"response_sha256,omitempty"`
+	ResponseSuppressed bool   `json:"response_suppressed,omitempty"`
+	OperationID        string `json:"operation_id,omitempty"`
+	ReceiptHash        string `json:"receipt_sha256,omitempty"`
 }
 
 func (g *Gateway) Status(actor, token string) (GrantStatus, error) {
@@ -329,13 +340,13 @@ func (g *Gateway) Status(actor, token string) (GrantStatus, error) {
 	}
 	p, ok := g.policies[a.Tool]
 	eligible := a.State == Available && ok && p.hash == a.PolicyHash && g.now().UnixNano() < a.ExpiresAt
-	out := GrantStatus{State: a.State, ExpiresAt: a.ExpiresAt, Eligible: eligible, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, ReceiptHash: a.ReceiptHash}
+	out := GrantStatus{State: a.State, ExpiresAt: a.ExpiresAt, Eligible: eligible, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, ResponseSuppressed: a.ResponseSuppressed, ReceiptHash: a.ReceiptHash}
 	out.OperationID = a.OperationID
 	return out, nil
 }
 
 func resultFor(a Grant, duplicate bool, response []byte) Result {
-	out := Result{State: a.State, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, Response: response, Duplicate: duplicate, ReceiptHash: a.ReceiptHash}
+	out := Result{State: a.State, HTTPStatus: a.HTTPStatus, ResponseHash: a.ResponseHash, ResponseSuppressed: a.ResponseSuppressed, Response: response, Duplicate: duplicate, ReceiptHash: a.ReceiptHash}
 	out.OperationID = a.OperationID
 	return out
 }

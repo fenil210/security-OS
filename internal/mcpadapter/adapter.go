@@ -38,10 +38,11 @@ type StatusInput struct {
 }
 
 type InvokeOutput struct {
-	State        gateway.State `json:"state"`
-	Duplicate    bool          `json:"duplicate"`
-	HTTPStatus   int           `json:"http_status,omitempty"`
-	ResponseHash string        `json:"response_sha256,omitempty"`
+	State              gateway.State `json:"state"`
+	Duplicate          bool          `json:"duplicate"`
+	HTTPStatus         int           `json:"http_status,omitempty"`
+	ResponseHash       string        `json:"response_sha256,omitempty"`
+	ResponseSuppressed bool          `json:"response_suppressed,omitempty"`
 	// Response contents are untrusted tool data. The first invocation may
 	// include text or binary; repeats return only the persisted status/hash.
 	ResponseText   string `json:"response_text,omitempty"`
@@ -132,9 +133,13 @@ func (a *adapter) invoke(ctx context.Context, _ *mcp.CallToolRequest, in InvokeI
 	if code != 200 {
 		return nil, InvokeOutput{}, fmt.Errorf("gateway rejected invocation (HTTP %d)", code)
 	}
-	out := InvokeOutput{State: result.State, Duplicate: result.Duplicate, HTTPStatus: result.HTTPStatus, ResponseHash: result.ResponseHash, OperationID: result.OperationID, ReceiptHash: result.ReceiptHash}
+	out := InvokeOutput{State: result.State, Duplicate: result.Duplicate, HTTPStatus: result.HTTPStatus, ResponseHash: result.ResponseHash, ResponseSuppressed: result.ResponseSuppressed, OperationID: result.OperationID, ReceiptHash: result.ReceiptHash}
 	switch result.State {
 	case gateway.Acknowledged:
+		if result.ResponseSuppressed {
+			out.Note = "HTTP response acknowledged. The gateway withheld the response body and digest because it contained a configured downstream credential. Do not retry this grant."
+			break
+		}
 		if utf8.Valid(result.Response) {
 			out.ResponseText = string(result.Response)
 		} else {

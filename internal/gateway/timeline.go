@@ -27,6 +27,7 @@ type EventView struct {
 	OperationID        string       `json:"operation_id,omitempty"`
 	HTTPStatus         int          `json:"http_status,omitempty"`
 	ResponseHash       string       `json:"response_sha256,omitempty"`
+	ResponseSuppressed bool         `json:"response_suppressed,omitempty"`
 	ReceiptHash        string       `json:"receipt_sha256,omitempty"`
 	TargetEvidenceHash string       `json:"target_evidence_sha256,omitempty"`
 	RecordHash         string       `json:"record_sha256"`
@@ -61,6 +62,7 @@ func InspectTimeline(path string) (Inspection, error) {
 			v.OperationID = a.OperationID
 			v.HTTPStatus = a.HTTPStatus
 			v.ResponseHash = a.ResponseHash
+			v.ResponseSuppressed = a.ResponseSuppressed
 			v.ReceiptHash = a.ReceiptHash
 			if e.Receipt != nil {
 				v.TargetEvidenceHash = e.Receipt.Statement.EvidenceSHA256
