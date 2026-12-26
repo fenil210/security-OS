@@ -5,3 +5,7 @@
 /receipt-demo/
 *.ndjson
 *.key
+
+/scripts/__pycache__/
+/console-desktop.png
+/console-desktop-mobile.png

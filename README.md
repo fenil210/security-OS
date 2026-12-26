@@ -180,6 +180,18 @@ PROOFGATE_TEST_BINARY="$PWD/proofgate" go test -count=1 ./internal/mcpadapter -r
 
 No claim of verified compatibility with any particular hosted assistant. The protocol integration uses the [official Go SDK](https://github.com/modelcontextprotocol/go-sdk) pinned in go.mod.
 
+## Review requests in the local operator console
+
+Start the gateway with `--operator-ui` and type its literal loopback URL followed by `/operator` into a trusted browser (for example `http://127.0.0.1:8080/operator`). Paste the operator bearer token to view pending requests. Select a request to see its exact JSON, actor, destination, expiry and digests. The console requires typing the decision before sending it; the existing gateway checks the binding again.
+
+The console is disabled by default. It has no cookies, remote assets, analytics, persistent browser storage or separate authentication system. The token is in the tab's memory only; lock or reload to clear it. The opt-in listener rejects foreign browser origins and non-literal-loopback Host headers. Use only a trusted local browser and OS account. An untrusted process sharing your account can still access local credentials; this is not a remote multi-user portal. Reconciliation and offline evidence remain separate operator CLI commands.
+
+The Chromium integration test uses the compiled gateway and a local target to exercise incorrect and correct token unlock, escaped exact arguments, confirm/cancel boundaries, approval and actual agent invocation, rejection, lock/reload and narrow-screen layout. Run it locally with Playwright and Chromium available:
+
+```sh
+python3 scripts/console_browser.py ./proofgate
+```
+
 ## Reconcile an unknown operation
 
 For a target that can maintain its own durable evidence, optionally set `receipt_public_key` in the tool policy to the base64-encoded 32-byte Ed25519 public key. Keep the corresponding private key only in the target. The gateway sends `Proofgate-Operation-ID` and `Proofgate-Policy-SHA256` headers for such targets. The operation ID is random, generated and synced at reservation, not derived from a client key or grant. Identical requests in independent ledgers have different operation IDs. These headers are correlation data, not credentials. The target must enforce its own authentication and compute the argument hash from the body it actually receives.

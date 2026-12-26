@@ -90,7 +90,7 @@ def main(binary, report_dir=None):
                 nonlocal url
                 p = subprocess.Popen(
                     [binary, "serve", "--config", str(config), "--ledger", str(ledger),
-                     "--listen", "127.0.0.1:0"],
+                     "--listen", "127.0.0.1:0", "--operator-ui"],
                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
                 # The process announces that the listener is bound.
                 with selectors.DefaultSelector() as sel:
@@ -134,6 +134,27 @@ def main(binary, report_dir=None):
                 else:
                     raise AssertionError("target accepted an unauthorized caller")
             process = start()
+            # Opt-in console only serves local static assets. Existing bearer
+            # authority remains the same; foreign origins and hostnames fail
+            # before any handler can reach the ledger.
+            with urllib.request.urlopen(url+"/operator",timeout=3) as response:
+                page=response.read()
+                assert b"Approval inbox" in page
+                assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+                assert response.headers["Cache-Control"]=="no-store"
+                assert response.headers.get("Set-Cookie") is None
+                assert admin.encode() not in page
+            for path in ("/operator/console.css","/operator/console.js"):
+                with urllib.request.urlopen(url+path,timeout=3) as r:
+                    assert r.status==200 and r.headers["Cache-Control"]=="no-store"
+            for headers in ({"Host":"attacker.invalid:8080"},{"Origin":"https://attacker.invalid"},{"Sec-Fetch-Site":"cross-site"}):
+                req=urllib.request.Request(url+"/v1/requests",headers={"Authorization":"Bearer "+admin,**headers})
+                try:
+                    urllib.request.urlopen(req,timeout=3).close()
+                except urllib.error.HTTPError as e:
+                    assert e.code==403
+                else:
+                    raise AssertionError("console host/origin boundary accepted a foreign request")
             for token in ("", admin, "invalid"):
                 req = urllib.request.Request(url + "/v1/tools",
                     headers={"Authorization": "Bearer " + token})
@@ -240,7 +261,7 @@ def main(binary, report_dir=None):
             rejected_report = subprocess.run([binary,"report","--ledger",str(corrupt)],
                                              capture_output=True)
             assert rejected_report.returncode != 0 and not rejected_report.stdout
-            print("PASS: authenticated read-only tool catalog; revoked signer startup rejection; direct target authentication and credential isolation; actor and argument binding; concurrent retry; encrypted proposal survives restart and operator confirms exact request; actual process kill after independent target commit; restart preserves unknown; no repeat effect; prefix checkpoint, verified HTML/JSON inspection, and truncation rejection")
+            print("PASS: opt-in local console host/origin boundary; authenticated read-only tool catalog; revoked signer startup rejection; direct target authentication and credential isolation; actor and argument binding; concurrent retry; encrypted proposal survives restart and operator confirms exact request; actual process kill after independent target commit; restart preserves unknown; no repeat effect; prefix checkpoint, verified HTML/JSON inspection, and truncation rejection")
             print(json.dumps(report, indent=2))
     finally:
         Witness.release.set()
