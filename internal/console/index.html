@@ -22,8 +22,9 @@
 <p class="small">The token stays in this tab's memory. Reloading or locking clears it. Do not use an agent's token.</p>
 </section>
 <section id="workspace" hidden aria-labelledby="workspace-title">
-<div class="workspace-head"><div><div class="eyebrow">Operator / Requests</div><h1 id="workspace-title">Approval inbox</h1><p>Review exact requests, then approve or reject them individually.</p></div><div class="head-actions"><button id="refresh" class="secondary">Refresh</button><button id="lock" class="secondary">Lock</button></div></div>
-<div class="split">
+<div class="workspace-head"><div><div class="eyebrow">Operator / Requests</div><h1 id="workspace-title">Approval inbox</h1><p id="workspace-description">Review exact requests, then approve or reject them individually.</p></div><div class="head-actions"><button id="refresh" class="secondary">Refresh</button><button id="lock" class="secondary">Lock</button></div></div>
+<nav class="views" aria-label="Operator views"><button class="view active" id="approvals-tab" aria-pressed="true">Approvals</button><button class="view" id="unknown-tab" aria-pressed="false">Unknown outcomes</button></nav>
+<div class="split" id="approvals-panel">
 <aside aria-label="Pending requests"><div class="section-head"><h2>Pending</h2><span class="count" id="count">0</span></div><div id="queue" class="queue"></div></aside>
 <section id="review" class="review" aria-label="Request details"><div class="empty" id="empty-detail"><h2>No request selected</h2><p>Select a pending request to review it.</p></div>
 <div id="detail" hidden>
@@ -35,6 +36,23 @@
 <p id="warning" class="warning" hidden></p>
 <div class="decision-actions"><button id="reject" class="secondary">Reject</button><button id="approve">Approve exact request</button></div>
 <p class="small">The gateway checks these digests again when you confirm. The request must still be eligible when the agent invokes it.</p>
+</div></section></div>
+<div class="split" id="unknown-panel" hidden>
+<aside aria-label="Unresolved outcomes"><div class="section-head"><h2>Unresolved</h2><span class="count" id="unknown-count">0</span></div>
+<div id="unknown-queue" class="queue"></div>
+<div class="page-controls"><button id="unknown-first" class="secondary" hidden>First page</button><button id="unknown-next" class="secondary" hidden>Next page</button></div></aside>
+<section class="review" aria-label="Unknown outcome details"><div class="empty" id="unknown-empty"><h2>No unknown outcome selected</h2><p>Unresolved attempts remain here until a valid signed reconciliation is accepted.</p></div>
+<div id="unknown-detail" hidden>
+<div class="review-top"><div><div class="eyebrow">Recorded unknown</div><h2 id="unknown-tool"></h2></div><span id="unknown-state" class="status-badge blocked">Unknown</span></div>
+<p class="warning">The target may already have executed. Do not automatically retry this operation.</p>
+<dl class="metadata"><div><dt>Requested by</dt><dd id="unknown-actor"></dd></div><div><dt>Recorded unknown (UTC)</dt><dd id="unknown-time"></dd></div><div><dt>HTTP status</dt><dd id="unknown-http"></dd></div><div class="wide"><dt>Operation ID</dt><dd id="unknown-operation" class="mono"></dd></div></dl>
+<details class="digests"><summary>Historical binding digests</summary><dl><div><dt>Grant SHA-256</dt><dd id="unknown-grant" class="mono"></dd></div><div><dt>Arguments SHA-256</dt><dd id="unknown-args" class="mono"></dd></div><div><dt>Policy SHA-256</dt><dd id="unknown-policy" class="mono"></dd></div></dl></details>
+<div id="receipt-panel" hidden><h3>Independent target receipt</h3><p>Obtain a signed receipt from the target and verify its evidence digest against the independently retrieved record. The gateway verifies the signature and historical binding only when you confirm.</p>
+<label for="receipt-file">Signed receipt JSON (maximum 32 KiB)</label><input type="file" id="receipt-file" accept=".json,application/json">
+<div id="receipt-preview" hidden><p class="small" id="receipt-name"></p><div class="field-title"><h3>Unverified signed statement</h3><span class="label">JSON / read only</span></div><pre id="receipt-json" tabindex="0" aria-label="Unverified receipt"></pre><p class="small" id="receipt-evidence"></p></div>
+<p class="warning" id="receipt-error" hidden></p>
+<div class="decision-actions"><button id="reconcile" disabled>Review receipt</button></div></div>
+<p class="warning" id="unknown-blocked" hidden></p>
 </div></section></div>
 </section>
 <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>

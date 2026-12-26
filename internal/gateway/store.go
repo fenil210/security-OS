@@ -84,6 +84,7 @@ type Store struct {
 	denials    map[DenialReason]int
 	proposals  map[string]proposal
 	operations map[string]string
+	unknowns   map[string]unknownMarker
 }
 
 // Open acquires an exclusive OS file lock. The ledger belongs to one gateway
@@ -117,7 +118,7 @@ func Open(path string) (*Store, error) {
 		f.Close()
 		return nil, fmt.Errorf("sync ledger directory: %w", err)
 	}
-	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal), operations: make(map[string]string)}
+	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal), operations: make(map[string]string), unknowns: make(map[string]unknownMarker)}
 	if err = s.replay(nil); err != nil {
 		f.Close()
 		return nil, err
@@ -388,6 +389,11 @@ func (s *Store) apply(r record) {
 		s.denials[e.Denial.Reason]++
 	} else {
 		s.grants[e.Key] = *e.Grant
+		if e.Grant.State == Unknown {
+			s.unknowns[e.Key] = unknownMarker{sequence: e.Sequence, at: e.AtUnixNano}
+		} else {
+			delete(s.unknowns, e.Key)
+		}
 		if e.Kind == "reserve" && e.Grant.OperationID != "" {
 			s.operations[e.Grant.OperationID] = e.Key
 		}
@@ -473,7 +479,7 @@ func inspect(path string, visit func(record) error) (Report, error) {
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
 		return Report{}, fmt.Errorf("stop the gateway before inspection: %w", err)
 	}
-	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal), operations: make(map[string]string)}
+	s := &Store{file: f, grants: make(map[string]Grant), denials: make(map[DenialReason]int), proposals: make(map[string]proposal), operations: make(map[string]string), unknowns: make(map[string]unknownMarker)}
 	if err = s.replay(visit); err != nil {
 		return Report{}, err
 	}

@@ -226,6 +226,12 @@ def main(binary, report_dir=None):
             process = start()
             status, result = post("/v1/invoke", alice, payload)
             assert status == 200 and result["state"] == "unknown" and result["duplicate"]
+            req = urllib.request.Request(url+"/v1/unknowns",headers={"Authorization":"Bearer "+admin})
+            with urllib.request.urlopen(req,timeout=3) as r:
+                unknowns=json.load(r)
+            assert len(unknowns["operations"])==1
+            assert unknowns["operations"][0]["receipt_status"]=="not_configured"
+            assert "operation_id" not in unknowns["operations"][0]
             with Witness.lock:
                 assert Witness.effects == [
                     {"operation_id":"baseline", "value":1},

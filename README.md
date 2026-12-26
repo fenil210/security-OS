@@ -12,9 +12,10 @@ An approved tool call can be changed in flight, retried after a timeout, or deli
 - A successful HTTP response produces an `acknowledged` outcome. A lost reply, ambiguous error or interrupted reservation produces `unknown`, not an automatic retry.
 - For a cooperating target, a pinned Ed25519 public key lets the operator reconcile an unknown operation using a target-signed statement. Reconciliation cannot dispatch the tool again.
 - An operator can revoke an unused grant. Revocation cannot undo a call already reserved or dispatched.
+- Compromised target receipt signers can be denylisted. The local console exposes unresolved operations and exact review/reconciliation without creating extra authority. Offline reports derive from the verified ledger, capped at 10,000 events.
 - Authenticated invocation denials are recorded with bounded reasons, without raw arguments or bearer tokens. A read-only ledger inspector checks the record chain and state transitions. An independently retained byte-prefix checkpoint detects changes to that prefix.
 
-This is a local, single-writer release for Linux. It is not a multi-tenant security service, a generic MCP-server proxy, or a claim of exactly-once remote execution. The local MCP stdio adapter exposes only approved execution and read-only status. The target must be trusted, must enforce its own permissions, and must not be accessible around the gateway if those permissions depend on Proofgate.
+This is a local, single-writer release for Linux. It is not a multi-tenant security service, a generic MCP-server proxy, or a claim of exactly-once remote execution. The local MCP stdio adapter exposes actor-scoped discovery, approval requests, approved execution and read-only status; it never exposes operator methods. The target must be trusted, must enforce its own permissions, and must not be accessible around the gateway if those permissions depend on Proofgate.
 
 ## Run the actual fault test
 
@@ -184,12 +185,13 @@ No claim of verified compatibility with any particular hosted assistant. The pro
 
 Start the gateway with `--operator-ui` and type its literal loopback URL followed by `/operator` into a trusted browser (for example `http://127.0.0.1:8080/operator`). Paste the operator bearer token to view pending requests. Select a request to see its exact JSON, actor, destination, expiry and digests. The console requires typing the decision before sending it; the existing gateway checks the binding again.
 
-The console is disabled by default. It has no cookies, remote assets, analytics, persistent browser storage or separate authentication system. The token is in the tab's memory only; lock or reload to clear it. The opt-in listener rejects foreign browser origins and non-literal-loopback Host headers. Use only a trusted local browser and OS account. An untrusted process sharing your account can still access local credentials; this is not a remote multi-user portal. Reconciliation and offline evidence remain separate operator CLI commands.
+The console is disabled by default. It has no cookies, remote assets, analytics, persistent browser storage or separate authentication system. The token is in the tab's memory only; lock or reload to clear it. The opt-in listener rejects foreign browser origins and non-literal-loopback Host headers. Use only a trusted local browser and OS account. An untrusted process sharing your account can still access local credentials; this is not a remote multi-user portal. The Unknown outcomes view is available even when the encrypted approval inbox is disabled. It lists unresolved attempts and historical digests, ordered by ledger sequence (50 per page). For a receipt-enabled operation, load target-signed JSON, compare the independently obtained evidence digest, then type `reconcile`. The server verifies the signature and binding; the console never dispatches a tool. No historical signer or a revoked signer blocks reconciliation. Unknown does not mean safe to retry. Offline evidence remains a separate CLI command.
 
 The Chromium integration test uses the compiled gateway and a local target to exercise incorrect and correct token unlock, escaped exact arguments, confirm/cancel boundaries, approval and actual agent invocation, rejection, lock/reload and narrow-screen layout. Run it locally with Playwright and Chromium available:
 
 ```sh
 python3 scripts/console_browser.py ./proofgate
+python3 scripts/receipt_demo.py ./proofgate ./receipt-target --browser
 ```
 
 ## Reconcile an unknown operation
@@ -212,6 +214,8 @@ signed, err := receipt.Sign(targetPrivateKey, receipt.Statement{
 Save the signed receipt with the target's evidence; a lost HTTP response must not discard it. The operator obtains that statement independently, then:
 
 ```sh
+./proofgate unknowns             # list first page of unresolved operations
+./proofgate unknowns --after "$NEXT_AFTER" # set NEXT_AFTER to the returned cursor, not an offset
 ./proofgate reconcile --receipt target-receipt.json
 ```
 
@@ -238,4 +242,6 @@ Verification checks the anchored prefix, not its appended suffix. Run `inspect` 
 
 The gateway binds credentials to actors and rejects caller-supplied actor identity. It accepts only explicit loopback listener addresses; targets use HTTPS or loopback HTTP, with redirects disabled. It does not provide TLS, an identity provider, a sandbox, a live policy editor, rate limiting, or a multi-process database. It fails closed on incomplete records rather than silently repairing a security ledger. Back up the ledger independently.
 
-Next: downstream credential isolation, exportable evidence reports, and wider protocol adapters. Each addition needs a real pass/fail test at its boundary.
+Not tested: arm64 execution (cross-build only), non-Linux platforms, multi-writer ledger access, remote/TLS deployment, compatibility with any particular hosted MCP client, backup-and-restore drills, and publishing a release tag. There is no rate limiting; expiry uses the local clock.
+
+Next: wider protocol adapters and reusable scenario packs, gated on real pass/fail tests.

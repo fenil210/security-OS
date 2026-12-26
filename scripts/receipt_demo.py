@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import selectors
 import subprocess
 import tempfile
@@ -47,7 +48,57 @@ def stop(p):
         p.stderr.close()
 
 
-def run(binary, target, report_dir):
+def reconcile_browser(origin, admin, agent, token, receipt_path, signed, screenshot):
+    from playwright.sync_api import sync_playwright, expect
+    with sync_playwright() as p:
+        opts={"headless":True}
+        if chrome:=shutil.which("google-chrome"):
+            opts["executable_path"]=chrome
+        browser=p.chromium.launch(**opts)
+        try:
+            page=browser.new_page(viewport={"width":1280,"height":900})
+            errors=[]
+            page.on("pageerror",lambda error:errors.append(str(error)))
+            page.goto(origin+"/operator")
+            page.get_by_label("Operator token").fill(admin)
+            page.get_by_role("button",name="Unlock inbox").click()
+            expect(page.get_by_role("heading",name="Approval inbox")).to_be_visible()
+            # The manually issued grant example deliberately has no request
+            # encryption key; the unknown inbox is still available.
+            page.get_by_role("button",name="Unknown outcomes").click()
+            expect(page.get_by_role("heading",name="Unknown outcomes")).to_be_visible()
+            expect(page.locator("#unknown-count")).to_have_text("1")
+            expect(page.locator("#unknown-operation")).to_have_text(signed["statement"]["operation_id"])
+            bad=receipt_path.with_name("wrong-receipt.json")
+            altered=json.loads(receipt_path.read_text())
+            altered["statement"]["operation_id"]="0"*64
+            bad.write_text(json.dumps(altered))
+            page.locator("#receipt-file").set_input_files(str(bad))
+            expect(page.locator("#receipt-error")).to_contain_text("does not match")
+            expect(page.get_by_role("button",name="Review receipt")).to_be_disabled()
+            page.locator("#receipt-file").set_input_files(str(receipt_path))
+            expect(page.locator("#receipt-json")).to_have_text(receipt_path.read_text())
+            expect(page.locator("#receipt-evidence")).to_contain_text(signed["statement"]["evidence_sha256"])
+            if screenshot:
+                screenshot.parent.mkdir(parents=True,exist_ok=True)
+                page.screenshot(path=str(screenshot),full_page=True)
+            page.get_by_role("button",name="Review receipt").click()
+            expect(page.get_by_role("button",name="Confirm decision")).to_be_disabled()
+            page.get_by_role("button",name="Cancel",exact=True).click()
+            expect(page.get_by_role("dialog")).not_to_be_visible()
+            assert request(origin,"/v1/status",agent,{"grant":token})["state"]=="unknown"
+            page.get_by_role("button",name="Review receipt").click()
+            page.get_by_label('Type "reconcile" to confirm').fill("reconcile")
+            page.get_by_role("button",name="Confirm decision").click()
+            expect(page.get_by_role("status")).to_contain_text("Signed statement accepted")
+            expect(page.locator("#unknown-count")).to_have_text("0")
+            assert request(origin,"/v1/status",agent,{"grant":token})["state"]=="reconciled_applied"
+            assert not errors,errors
+        finally:
+            browser.close()
+
+
+def run(binary, target, report_dir, browser=False, screenshot=None):
     binary, target = str(Path(binary).resolve()), str(Path(target).resolve())
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
@@ -79,14 +130,36 @@ def run(binary, target, report_dir):
                 "tools":{"increment":{"url":target_origin+"/effect","actors":["alice"],"max_ttl_seconds":600,
                     "max_argument_bytes":4096,"auth_token_env":"PG_TARGET","credential_version":"demo-v1",
                     "receipt_public_key":public}}}))
-            gateway_process, gateway_origin = start([binary,"serve","--config",str(config),"--ledger",str(gateway_log),
-                "--listen","127.0.0.1:0"], gateway_env, "Proofgate listening on ")
+            gateway_args=[binary,"serve","--config",str(config),"--ledger",str(gateway_log),"--listen","127.0.0.1:0"]
+            if browser: gateway_args.append("--operator-ui")
+            gateway_process,gateway_origin=start(gateway_args,gateway_env,"Proofgate listening on ")
             args = {"delta": 7}
             token = request(gateway_origin,"/v1/grants",admin,{"actor":"alice","tool":"increment","args":args,"ttl_seconds":600})["grant"]
             payload = {"tool":"increment","grant":token,"args":args}
             result = request(gateway_origin,"/v1/invoke",agent,payload)
             assert result["state"] == "unknown" and result["operation_id"]
             operation = result["operation_id"]
+            for suffix in ("?after=bad","?after=0&after=1","?foo=1"):
+                try:
+                    request(gateway_origin,"/v1/unknowns"+suffix,admin)
+                except urllib.error.HTTPError as e:
+                    assert e.code==400
+                else:
+                    raise AssertionError("invalid unknown cursor accepted")
+            page = request(gateway_origin,"/v1/unknowns",admin)
+            assert len(page["operations"]) == 1
+            view=page["operations"][0]
+            assert view["operation_id"] == operation and view["receipt_status"] == "required"
+            assert all(v not in json.dumps(page) for v in (admin,agent,write_token,read_token,token))
+            try:
+                request(gateway_origin,"/v1/unknowns",agent)
+            except urllib.error.HTTPError as e:
+                assert e.code == 401
+            else:
+                raise AssertionError("agent read operator unknowns")
+            listed = subprocess.run([binary,"unknowns","--gateway",gateway_origin],
+                env=operator_env,check=True,capture_output=True,text=True)
+            assert json.loads(listed.stdout)==page
             # Even before reconciliation an identical retry cannot repeat
             # dispatch. The sample target's own operation ID is also idempotent.
             result = request(gateway_origin,"/v1/invoke",agent,payload)
@@ -114,12 +187,16 @@ def run(binary, target, report_dir):
             assert signed["statement"]["args_sha256"] == hashlib.sha256(b'{"delta":7}').hexdigest()
             receipt_path = root / "receipt.json"
             receipt_path.write_text(json.dumps(signed))
-            command = [binary,"reconcile","--gateway",gateway_origin,"--receipt",str(receipt_path)]
-            cancelled = subprocess.run(command,env=operator_env,input="cancel\n",capture_output=True,text=True)
-            assert cancelled.returncode != 0
-            assert request(gateway_origin,"/v1/status",agent,{"grant":token})["state"] == "unknown"
-            accepted = subprocess.run(command,env=operator_env,input="reconcile\n",check=True,capture_output=True,text=True)
-            assert json.loads(accepted.stdout)["state"] == "reconciled_applied"
+            if browser:
+                reconcile_browser(gateway_origin,admin,agent,token,receipt_path,signed,screenshot)
+            else:
+                command = [binary,"reconcile","--gateway",gateway_origin,"--receipt",str(receipt_path)]
+                cancelled = subprocess.run(command,env=operator_env,input="cancel\n",capture_output=True,text=True)
+                assert cancelled.returncode != 0
+                assert request(gateway_origin,"/v1/status",agent,{"grant":token})["state"] == "unknown"
+                accepted = subprocess.run(command,env=operator_env,input="reconcile\n",check=True,capture_output=True,text=True)
+                assert json.loads(accepted.stdout)["state"] == "reconciled_applied"
+            assert request(gateway_origin,"/v1/unknowns",admin)["operations"]==[]
             result = request(gateway_origin,"/v1/invoke",agent,payload)
             assert result["state"] == "reconciled_applied" and result["duplicate"]
             stop(gateway_process)
@@ -160,5 +237,7 @@ if __name__ == "__main__":
     p.add_argument("proofgate")
     p.add_argument("target")
     p.add_argument("--report-dir",type=Path)
+    p.add_argument("--browser",action="store_true",help="use real Chromium local operator console to reconcile")
+    p.add_argument("--screenshot",type=Path,help="synthetic unknown-outcome console screenshot")
     args = p.parse_args()
-    run(args.proofgate,args.target,args.report_dir)
+    run(args.proofgate,args.target,args.report_dir,args.browser,args.screenshot)
