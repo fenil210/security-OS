@@ -19,6 +19,16 @@ import urllib.error
 import urllib.request
 
 
+def demo_env(**overrides):
+    """Pass only ordinary process settings and the explicitly assigned demo tokens.
+
+    This avoids accidental ambient token inheritance in the disposable child
+    processes. It is not an OS sandbox; never run untrusted code with real keys.
+    """
+    allowed=("PATH","TMPDIR","LANG","LC_ALL","LC_CTYPE","TZ")
+    return {**{k:os.environ[k] for k in allowed if k in os.environ},**overrides}
+
+
 def request(origin, path, token, body=None):
     data = None if body is None else json.dumps(body, separators=(",", ":")).encode()
     req = urllib.request.Request(origin + path, data=data,
@@ -150,13 +160,13 @@ def run(binary, target, report_dir, browser=False, screenshot=None, guided=False
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         target_key, target_log, gateway_log = (root / p for p in ("target.key", "target.ndjson", "gateway.ndjson"))
-        public = subprocess.run([target, "init", "--key", str(target_key)], check=True, capture_output=True, text=True).stdout.strip()
+        public = subprocess.run([target, "init", "--key", str(target_key)], check=True, capture_output=True, text=True,env=demo_env()).stdout.strip()
         admin, agent, write_token, read_token = (secrets.token_hex(32) for _ in range(4))
         # The effect target and gateway receive only their own required
         # credentials. The independent read token is not in the gateway.
-        target_env = dict(os.environ, PG_DEMO_WRITE_TOKEN=write_token, PG_DEMO_READ_TOKEN=read_token)
-        gateway_env = dict(os.environ, PG_ADMIN=admin, PG_AGENT=agent, PG_TARGET=write_token)
-        operator_env = dict(os.environ, PROOFGATE_ADMIN_TOKEN=admin)
+        target_env = demo_env(PG_DEMO_WRITE_TOKEN=write_token, PG_DEMO_READ_TOKEN=read_token)
+        gateway_env = demo_env(PG_ADMIN=admin, PG_AGENT=agent, PG_TARGET=write_token)
+        operator_env = demo_env(PROOFGATE_ADMIN_TOKEN=admin)
         target_process = gateway_process = None
         try:
             target_args = [target, "serve", "--key", str(target_key), "--ledger", str(target_log),
@@ -285,11 +295,11 @@ def run(binary, target, report_dir, browser=False, screenshot=None, guided=False
                 "--ledger", str(truncated), "--listen", "127.0.0.1:0"], env=target_env,
                 capture_output=True,text=True,timeout=10)
             assert bad.returncode != 0 and "incomplete target ledger" in bad.stderr
-            report = subprocess.run([binary,"report","--ledger",str(gateway_log),"--format","json"],check=True,capture_output=True,text=True).stdout
+            report = subprocess.run([binary,"report","--ledger",str(gateway_log),"--format","json"],check=True,capture_output=True,text=True,env=demo_env()).stdout
             data = json.loads(report)
             assert data["summary"]["grants_by_state"] == {"reconciled_applied":1}
             assert data["events"][-1]["target_evidence_sha256"] == signed["statement"]["evidence_sha256"]
-            html = subprocess.run([binary,"report","--ledger",str(gateway_log)],check=True,capture_output=True,text=True).stdout
+            html = subprocess.run([binary,"report","--ledger",str(gateway_log)],check=True,capture_output=True,text=True,env=demo_env()).stdout
             assert all(v not in report and v not in html for v in (admin,agent,write_token,read_token,token))
             if report_dir is not None:
                 report_dir.mkdir(parents=True, mode=0o700)

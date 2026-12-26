@@ -21,7 +21,7 @@ import time
 from http.server import ThreadingHTTPServer
 
 from e2e import Witness
-from receipt_demo import request, start, stop
+from receipt_demo import demo_env, request, start, stop
 
 
 class BenchmarkTarget(ThreadingHTTPServer):
@@ -70,7 +70,7 @@ def main(binary, operations, concurrency, repeats):
             config.write_text(json.dumps({"admin_token_env":"PG_ADMIN","agent_token_envs":{"alice":"PG_AGENT"},
                 "tools":{"write":{"url":target_origin+"/effect","actors":["alice"],"max_ttl_seconds":3600,
                     "max_argument_bytes":4096,"auth_token_env":"PG_TARGET","credential_version":"bench-v1"}}}))
-            env=dict(os.environ,PG_ADMIN=admin,PG_AGENT=agent,PG_TARGET=target_key)
+            env=demo_env(PG_ADMIN=admin,PG_AGENT=agent,PG_TARGET=target_key)
             proc,origin=start([binary,"serve","--config",str(config),"--ledger",str(root/"events.ndjson"),
                 "--listen","127.0.0.1:0"],env,"Proofgate listening on ")
             # Warm both paths with one effect each, excluded from timings.
@@ -106,9 +106,9 @@ def main(binary, operations, concurrency, repeats):
                 effect_count=len(Witness.effects)
             assert effect_count==2*operations*repeats+2
             summary=json.loads(subprocess.run([binary,"inspect","--ledger",str(root/"events.ndjson")],
-                                              check=True,capture_output=True,text=True).stdout)
+                                              check=True,capture_output=True,text=True,env=demo_env()).stdout)
             assert summary["grants_by_state"]=={"acknowledged":operations*repeats+1}
-            version=subprocess.run([binary,"version"],check=True,capture_output=True,text=True).stdout.strip()
+            version=subprocess.run([binary,"version"],check=True,capture_output=True,text=True,env=demo_env()).stdout.strip()
             result={"scope":"synthetic loopback target; preissued grants for dispatch measurement; filesystem and Python HTTP client/in-memory target overhead included; per-call latency excludes executor queue wait",
                     "environment":{"platform":platform.system(),"arch":platform.machine(),"logical_cpus":os.cpu_count(),
                                    "python":platform.python_version(),"proofgate":version},

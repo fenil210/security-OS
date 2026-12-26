@@ -22,7 +22,6 @@ import argparse
 import concurrent.futures
 import http.server
 import json
-import os
 from pathlib import Path
 import secrets
 import tempfile
@@ -32,7 +31,7 @@ import urllib.request
 
 
 from e2e import Witness as Target
-from receipt_demo import start, stop
+from receipt_demo import demo_env, start, stop
 
 
 class BrokenGateway(http.server.BaseHTTPRequestHandler):
@@ -111,7 +110,7 @@ def main(binary):
     Target.bearer = target_key
     Target.effects.clear()
     target_url = f"http://127.0.0.1:{target.server_port}/effect"
-    env = dict(os.environ, PG_ADMIN=admin, PG_ALICE=alice, PG_BOB=bob,
+    env = demo_env(PG_ADMIN=admin, PG_ALICE=alice, PG_BOB=bob,
                PG_REQUEST_KEY=request_key, PG_TARGET=target_key)
     process = None
     broken = None

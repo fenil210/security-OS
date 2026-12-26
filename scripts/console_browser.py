@@ -5,7 +5,6 @@ Requires Playwright and a Chromium browser (Chrome channel or bundled shell).
 """
 import argparse
 import json
-import os
 from pathlib import Path
 import secrets
 import shutil
@@ -14,7 +13,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from playwright.sync_api import sync_playwright, expect
-from receipt_demo import request, start, stop
+from receipt_demo import demo_env, request, start, stop
 
 
 class Target(BaseHTTPRequestHandler):
@@ -55,7 +54,7 @@ def run(binary, screenshot=None):
                     "actors":["alice"],"max_ttl_seconds":600,"max_argument_bytes":4096,
                     "auth_token_env":"PG_TARGET","credential_version":"browser-demo-v1"}}
             }))
-            env = dict(os.environ, PG_ADMIN=admin, PG_AGENT=agent,
+            env = demo_env(PG_ADMIN=admin, PG_AGENT=agent,
                        PG_TARGET=target_token, PG_REQUEST_KEY=request_key)
             process, origin = start([binary, "serve", "--config", str(config),
                 "--ledger", str(root/"ledger.ndjson"), "--listen", "127.0.0.1:0", "--operator-ui"],

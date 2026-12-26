@@ -20,7 +20,7 @@ python3 scripts/receipt_demo.py ./proofgate ./receipt-target --guided --report-d
 3. The demo prints the receipt and exact evidence record paths, and verifies their SHA-256 binding. Open **Unknown outcomes**, load the receipt and type `reconcile`.
 4. Press Enter again. Open `guided-demo/inspection.html`. The target has one effect record, and the gateway has a `reconciled_applied` outcome.
 
-The demo stops both services and removes the temporary credentials when it ends. Exit early with Ctrl-C. It never calls an external service. Use a new report directory on each run.
+The demo starts each child with only ordinary process settings and its own temporary credentials. It stops both services and removes the temporary credentials when it ends. Exit early with Ctrl-C. It never calls an external service. Use a new report directory on each run.
 
 ## What Proofgate enforces
 
