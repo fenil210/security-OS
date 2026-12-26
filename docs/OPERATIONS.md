@@ -152,7 +152,7 @@ signed, err := receipt.Sign(targetPrivateKey, receipt.Statement{
 })
 ```
 
-Save the signed receipt with the target's evidence; a lost HTTP response must not discard it. The operator obtains that statement independently, then:
+Save the signed receipt with the exact target evidence bytes; a lost HTTP response must not discard either. The reference demo exports `target-evidence-record.json` and `target-receipt.json` separately so their SHA-256 relationship can be checked offline. The operator obtains that statement independently, then:
 
 ```sh
 ./proofgate unknowns             # list first page of unresolved operations

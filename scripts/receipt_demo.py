@@ -256,8 +256,8 @@ def run(binary, target, report_dir, browser=False, screenshot=None, guided=False
             signed = saved["receipt"]
             assert evidence["total"] == 7 and evidence["sequence"] == 1
             assert evidence["operation_id"] == operation
-            assert signed["statement"]["evidence_sha256"] == hashlib.sha256(
-                json.dumps(evidence,separators=(",",":")).encode()).hexdigest()
+            evidence_bytes=json.dumps(evidence,separators=(",",":")).encode()
+            assert signed["statement"]["evidence_sha256"] == hashlib.sha256(evidence_bytes).hexdigest()
             assert signed["statement"]["args_sha256"] == hashlib.sha256(b'{"delta":7}').hexdigest()
             receipt_path = root / "receipt.json"
             receipt_path.write_text(json.dumps(signed))
@@ -265,7 +265,7 @@ def run(binary, target, report_dir, browser=False, screenshot=None, guided=False
                 reconcile_browser(gateway_origin,admin,agent,token,receipt_path,signed,screenshot)
             elif guided:
                 exact_path=root/"target-evidence-record.json"
-                exact_path.write_bytes(json.dumps(evidence,separators=(",",":")).encode())
+                exact_path.write_bytes(evidence_bytes)
                 print("\nThe target committed one increment, then its HTTP reply was lost. The gateway recorded unknown, not a failure or a retry.",flush=True)
                 print("Independent signed receipt:",receipt_path,flush=True)
                 print("Independent target evidence record:",exact_path,flush=True)
@@ -304,6 +304,9 @@ def run(binary, target, report_dir, browser=False, screenshot=None, guided=False
             if report_dir is not None:
                 report_dir.mkdir(parents=True, mode=0o700)
                 (report_dir/"target-evidence.json").write_text(json.dumps(saved,indent=2)+"\n")
+                (report_dir/"target-evidence-record.json").write_bytes(evidence_bytes)
+                (report_dir/"target-receipt.json").write_text(json.dumps(signed)+"\n")
+                assert hashlib.sha256((report_dir/"target-evidence-record.json").read_bytes()).hexdigest()==json.loads((report_dir/"target-receipt.json").read_text())["statement"]["evidence_sha256"]
                 (report_dir/"inspection.json").write_text(report)
                 (report_dir/"inspection.html").write_text(html)
                 print("Evidence reports:",report_dir.resolve(),flush=True)
