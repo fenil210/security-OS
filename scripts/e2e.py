@@ -134,6 +134,20 @@ def main(binary, report_dir=None):
                 else:
                     raise AssertionError("target accepted an unauthorized caller")
             process = start()
+            for token in ("", admin, "invalid"):
+                req = urllib.request.Request(url + "/v1/tools",
+                    headers={"Authorization": "Bearer " + token})
+                try:
+                    urllib.request.urlopen(req, timeout=3).close()
+                except urllib.error.HTTPError as e:
+                    assert e.code == 401
+                else:
+                    raise AssertionError("catalog accepted unauthenticated/non-agent caller")
+            req = urllib.request.Request(url + "/v1/tools", headers={"Authorization": "Bearer " + alice})
+            with urllib.request.urlopen(req, timeout=3) as r:
+                catalog = json.load(r)
+            assert catalog == {"requests_enabled": True, "tools":[{"name":"write","max_ttl_seconds":3600,"max_argument_bytes":4096}]}
+            assert not ledger.read_bytes(), "catalog wrote to the ledger"
             payload = issue({"operation_id": "baseline", "value": 1})
             assert post("/v1/invoke", bob, payload)[0] == 403
             assert post("/v1/invoke", alice, dict(payload, args={"operation_id":"baseline", "value":2}))[0] == 403
@@ -226,7 +240,7 @@ def main(binary, report_dir=None):
             rejected_report = subprocess.run([binary,"report","--ledger",str(corrupt)],
                                              capture_output=True)
             assert rejected_report.returncode != 0 and not rejected_report.stdout
-            print("PASS: revoked signer startup rejection; direct target authentication and credential isolation; actor and argument binding; concurrent retry; encrypted proposal survives restart and operator confirms exact request; actual process kill after independent target commit; restart preserves unknown; no repeat effect; prefix checkpoint, verified HTML/JSON inspection, and truncation rejection")
+            print("PASS: authenticated read-only tool catalog; revoked signer startup rejection; direct target authentication and credential isolation; actor and argument binding; concurrent retry; encrypted proposal survives restart and operator confirms exact request; actual process kill after independent target commit; restart preserves unknown; no repeat effect; prefix checkpoint, verified HTML/JSON inspection, and truncation rejection")
             print(json.dumps(report, indent=2))
     finally:
         Witness.release.set()

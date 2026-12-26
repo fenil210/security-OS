@@ -54,7 +54,7 @@ Open `demo-output/inspection.html`. The output directory must not exist.
 
 ## Use your own tool
 
-Create a local operator configuration `proofgate.json`. Targets are fixed in this file, not supplied by agents. This example expects a tool listening on another local port and accepting POST requests with JSON bodies.
+Create a local operator configuration `proofgate.json`. Targets are fixed in this file, not supplied by agents. The local release supports up to 32 named tool policies; keep descriptions under 256 bytes and never include secrets. Descriptions are part of the policy digest, so a change invalidates unused grants under the old policy. This example expects a tool listening on another local port and accepting POST requests with JSON bodies.
 
 ```json
 {
@@ -64,6 +64,7 @@ Create a local operator configuration `proofgate.json`. Targets are fixed in thi
   "tools": {
     "write": {
       "url": "http://127.0.0.1:9090/effect",
+      "description": "Write an approved value to the target.",
       "actors": ["alice"],
       "max_ttl_seconds": 600,
       "max_argument_bytes": 4096
@@ -126,7 +127,8 @@ Run the gateway separately. Launch this stdio server from an MCP client's local 
 PROOFGATE_AGENT_TOKEN="$PG_ALICE" ./proofgate mcp --gateway http://127.0.0.1:8080
 ```
 
-Configure the environment variable in your client, not in a prompt. The adapter never exposes the operator methods. It offers three tools:
+Configure the environment variable in your client, not in a prompt. The adapter never exposes the operator methods. It offers four tools:
+- `proofgate_tools`: list only tools available to the authenticated actor, their optional operator-written descriptions and limits. It does not grant authority or dispatch.
 - `proofgate_request`: request approval for exact tool arguments. Reuse the same actor-scoped request key after a timeout. The resulting request ID is a handle, not authority; it remains pending until the operator approves it.
 - `proofgate_invoke`: pass the approved tool name, operator-issued grant, and `args_json` string (the exact approved JSON). The adapter preserves JSON representation rather than reserializing object keys.
 - `proofgate_status`: inspect an existing grant with no dispatch. After a timeout use status, not a new approval. An unknown outcome requires reconciliation with the target.

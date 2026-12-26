@@ -1,4 +1,4 @@
-// Package mcpadapter exposes only execution and status to an MCP client.
+// Package mcpadapter exposes catalog, approval requests, execution and status to an MCP client.
 // Approval authority stays with the separate Proofgate operator API.
 package mcpadapter
 
@@ -64,6 +64,7 @@ func New(base, token string) (*mcp.Server, error) {
 	tr.Proxy = nil
 	a := &adapter{base: strings.TrimRight(u.String(), "/"), token: token, client: &http.Client{Transport: tr, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	s := mcp.NewServer(&mcp.Implementation{Name: "proofgate", Version: "0.1.0"}, nil)
+	mcp.AddTool(s, &mcp.Tool{Name: "proofgate_tools", Description: "List the configured tools your authenticated actor may request approval for, with descriptions and limits. This is read-only and does not authorize execution."}, a.catalog)
 	mcp.AddTool(s, &mcp.Tool{Name: "proofgate_invoke", Description: "Execute exactly the HTTP tool and arguments authorized by an existing operator-issued grant. Denied requests never dispatch. If the outcome is unknown, inspect the same grant; do not request a new grant or repeat the effect automatically."}, a.invoke)
 	mcp.AddTool(s, &mcp.Tool{Name: "proofgate_request", Description: "Request operator approval for exact tool arguments. Use a unique stable request_key per intended operation and reuse it if this call times out. This only creates a pending request; it never invokes a tool. Use the resulting request_id with proofgate_status, then invoke only once it is available and eligible. Requires the gateway encrypted request inbox to be configured."}, a.propose)
 	mcp.AddTool(s, &mcp.Tool{Name: "proofgate_status", Description: "Inspect a grant without executing anything. Use this after a timeout or uncertain result. Available and eligible means an invocation is still permitted; unknown means reconcile with the target before taking further action."}, a.status)
@@ -78,19 +79,25 @@ func Run(ctx context.Context, base, token string) error {
 	return s.Run(ctx, &mcp.StdioTransport{MaxLineLength: 256 * 1024})
 }
 
-func (a *adapter) request(ctx context.Context, path string, in, out any) (int, error) {
-	var body bytes.Buffer
-	encoder := json.NewEncoder(&body)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(in); err != nil {
-		return 0, errors.New("invalid input")
+func (a *adapter) request(ctx context.Context, method, path string, in, out any) (int, error) {
+	var body io.Reader
+	if in != nil {
+		var buf bytes.Buffer
+		encoder := json.NewEncoder(&buf)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(in); err != nil {
+			return 0, errors.New("invalid input")
+		}
+		body = &buf
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.base+path, &body)
+	req, err := http.NewRequestWithContext(ctx, method, a.base+path, body)
 	if err != nil {
 		return 0, errors.New("invalid gateway request")
 	}
 	req.Header.Set("Authorization", "Bearer "+a.token)
-	req.Header.Set("Content-Type", "application/json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return 0, errors.New("gateway response unavailable")
@@ -114,7 +121,7 @@ func (a *adapter) invoke(ctx context.Context, _ *mcp.CallToolRequest, in InvokeI
 		return nil, InvokeOutput{}, errors.New("args_json must contain valid JSON of at most 64 KiB")
 	}
 	var result gateway.Result
-	code, err := a.request(ctx, "/v1/invoke", struct {
+	code, err := a.request(ctx, http.MethodPost, "/v1/invoke", struct {
 		Tool  string          `json:"tool"`
 		Grant string          `json:"grant"`
 		Args  json.RawMessage `json:"args"`
@@ -152,7 +159,7 @@ func (a *adapter) invoke(ctx context.Context, _ *mcp.CallToolRequest, in InvokeI
 
 func (a *adapter) status(ctx context.Context, _ *mcp.CallToolRequest, in StatusInput) (*mcp.CallToolResult, gateway.GrantStatus, error) {
 	var out gateway.GrantStatus
-	code, err := a.request(ctx, "/v1/status", in, &out)
+	code, err := a.request(ctx, http.MethodPost, "/v1/status", in, &out)
 	if err != nil {
 		return nil, out, err
 	}
@@ -174,7 +181,7 @@ func (a *adapter) propose(ctx context.Context, _ *mcp.CallToolRequest, in Reques
 		return nil, gateway.Proposed{}, errors.New("args_json must contain valid JSON of at most 64 KiB")
 	}
 	var out gateway.Proposed
-	code, err := a.request(ctx, "/v1/requests", struct {
+	code, err := a.request(ctx, http.MethodPost, "/v1/requests", struct {
 		Tool       string          `json:"tool"`
 		RequestKey string          `json:"request_key"`
 		Args       json.RawMessage `json:"args"`
@@ -188,6 +195,18 @@ func (a *adapter) propose(ctx context.Context, _ *mcp.CallToolRequest, in Reques
 	}
 	if code != 200 {
 		return nil, out, fmt.Errorf("gateway rejected approval request (HTTP %d)", code)
+	}
+	return nil, out, nil
+}
+
+func (a *adapter) catalog(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, gateway.ToolCatalog, error) {
+	var out gateway.ToolCatalog
+	code, err := a.request(ctx, http.MethodGet, "/v1/tools", nil, &out)
+	if err != nil {
+		return nil, out, err
+	}
+	if code != 200 {
+		return nil, out, fmt.Errorf("gateway rejected tool catalog (HTTP %d)", code)
 	}
 	return nil, out, nil
 }

@@ -96,6 +96,14 @@ func (g *Gateway) Handler(c Credentials) (http.Handler, error) {
 		}
 	}
 	m := http.NewServeMux()
+	m.HandleFunc("GET /v1/tools", func(w http.ResponseWriter, r *http.Request) {
+		actor := actors[hash(r)]
+		if actor == "" {
+			unauthorized(w)
+			return
+		}
+		write(w, g.Catalog(actor))
+	})
 	m.HandleFunc("POST /v1/grants", func(w http.ResponseWriter, r *http.Request) {
 		if !admin(r) {
 			unauthorized(w)

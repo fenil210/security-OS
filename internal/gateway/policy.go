@@ -9,12 +9,14 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Policy is trusted operator configuration, never agent input. A change in
 // any field invalidates unused grants issued under the previous policy.
 type Policy struct {
 	URL               string   `json:"url"`
+	Description       string   `json:"description,omitempty"`
 	Actors            []string `json:"actors"`
 	MaxTTLSeconds     int64    `json:"max_ttl_seconds"`
 	MaxArgumentBytes  int      `json:"max_argument_bytes"`
@@ -30,8 +32,8 @@ type toolPolicy struct {
 }
 
 func compilePolicies(policies map[string]Policy, tokens map[string]string) (map[string]toolPolicy, error) {
-	if len(policies) == 0 {
-		return nil, errors.New("no tool policies configured")
+	if len(policies) == 0 || len(policies) > 32 {
+		return nil, errors.New("configure between 1 and 32 tool policies")
 	}
 	out := make(map[string]toolPolicy, len(policies))
 	for name, p := range policies {
@@ -44,6 +46,9 @@ func compilePolicies(policies map[string]Policy, tokens map[string]string) (map[
 			if ip == nil || !ip.IsLoopback() {
 				return nil, fmt.Errorf("plaintext HTTP target %q must be loopback", name)
 			}
+		}
+		if len(p.Description) > 256 || !utf8.ValidString(p.Description) {
+			return nil, fmt.Errorf("invalid description for tool %q", name)
 		}
 		if len(p.Actors) == 0 || p.MaxTTLSeconds <= 0 || p.MaxTTLSeconds > 86400 || p.MaxArgumentBytes <= 0 || p.MaxArgumentBytes > maxBody {
 			return nil, fmt.Errorf("invalid limits or missing actors for tool %q", name)
@@ -95,4 +100,28 @@ func validBearer(token string) bool {
 		}
 	}
 	return true
+}
+
+// ToolView exposes only the information an authenticated caller needs to ask
+// for approval. Targets, credentials, signer pins and other actors stay private.
+type ToolView struct {
+	Name             string `json:"name"`
+	Description      string `json:"description,omitempty"`
+	MaxTTLSeconds    int64  `json:"max_ttl_seconds"`
+	MaxArgumentBytes int    `json:"max_argument_bytes"`
+}
+type ToolCatalog struct {
+	RequestsEnabled bool       `json:"requests_enabled"`
+	Tools           []ToolView `json:"tools"`
+}
+
+func (g *Gateway) Catalog(actor string) ToolCatalog {
+	out := ToolCatalog{RequestsEnabled: g.requestCipher != nil, Tools: make([]ToolView, 0)}
+	for name, p := range g.policies {
+		if slices.Contains(p.Actors, actor) {
+			out.Tools = append(out.Tools, ToolView{Name: name, Description: p.Description, MaxTTLSeconds: p.MaxTTLSeconds, MaxArgumentBytes: p.MaxArgumentBytes})
+		}
+	}
+	slices.SortFunc(out.Tools, func(a, b ToolView) int { return strings.Compare(a.Name, b.Name) })
+	return out
 }
