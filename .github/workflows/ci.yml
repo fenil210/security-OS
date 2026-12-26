@@ -23,6 +23,7 @@ jobs:
       - run: PROOFGATE_TEST_BINARY="$PWD/proofgate" go test -count=1 ./internal/mcpadapter -run TestOfficialMCPClientApprovalAndReadOnlyStatus
       - run: python3 scripts/e2e.py ./proofgate
       - run: python3 scripts/negative_control.py ./proofgate
+      - run: python3 scripts/benchmark.py ./proofgate --operations 12 --concurrency 4 --repeats 1
       - run: go build -o receipt-target ./examples/receipt-target
       - run: python3 scripts/receipt_demo.py ./proofgate ./receipt-target
       - run: make release && make verify-release
@@ -46,3 +47,21 @@ jobs:
             console-unknown-mobile.png
           if-no-files-found: error
           retention-days: 7
+  native-arm:
+    # Standard hosted runners are free for public repositories. Disable these
+    # extra jobs if repository visibility changes to avoid private-runner cost.
+    if: ${{ github.event.repository.private == false }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - run: go env GOOS GOARCH && test "$(go env GOARCH)" = arm64
+      - run: make check
