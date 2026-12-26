@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -153,10 +154,24 @@ func (s *Store) replay(visit func(record) error) error {
 	}
 	scan := bufio.NewScanner(s.file)
 	scan.Buffer(make([]byte, 4096), 256*1024)
+	// ScanLines would strip carriage returns and hide changes to bytes.
+	scan.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			return i + 1, data[:i], nil
+		}
+		if atEOF && len(data) > 0 {
+			return 0, nil, errors.New("incomplete ledger record")
+		}
+		return 0, nil, nil
+	})
 	for scan.Scan() {
 		var r record
 		if err = json.Unmarshal(scan.Bytes(), &r); err != nil {
 			return fmt.Errorf("decode ledger: %w", err)
+		}
+		canonical, err := json.Marshal(r)
+		if err != nil || !bytes.Equal(canonical, scan.Bytes()) {
+			return errors.New("noncanonical ledger record")
 		}
 		e := r.Event
 		if e.Sequence != s.seq+1 || e.Previous != s.head || r.Hash != recordHash(e) {
@@ -175,6 +190,63 @@ func (s *Store) replay(visit func(record) error) error {
 	return scan.Err()
 }
 
+// Ledger hashes use canonical lowercase SHA-256 text.
+func validDigest(v string) bool {
+	b, err := hex.DecodeString(v)
+	return err == nil && len(b) == sha256.Size && hex.EncodeToString(b) == v
+}
+
+// validateGrantShape makes impossible combinations fail before append or on
+// replay. The chain proves consistency, not that an impossible state is true.
+func validateGrantShape(g Grant) error {
+	if g.Actor == "" || len(g.Actor) > 256 || g.Tool == "" || len(g.Tool) > 256 || !validDigest(g.ArgsHash) || !validDigest(g.PolicyHash) || g.ExpiresAt <= 0 {
+		return errors.New("invalid bound grant")
+	}
+	if g.ReceiptPublicKey != "" {
+		if _, err := receipt.PublicKey(g.ReceiptPublicKey); err != nil {
+			return err
+		}
+	}
+	if g.HTTPStatus != 0 && (g.HTTPStatus < 100 || g.HTTPStatus > 999) {
+		return errors.New("invalid HTTP status")
+	}
+	switch g.State {
+	case Pending, Available, Rejected, Revoked, Reserved:
+		if g.HTTPStatus != 0 || g.ResponseHash != "" || g.ReceiptHash != "" {
+			return errors.New("undispatched or reserved grant has outcome evidence")
+		}
+	case Acknowledged:
+		if g.HTTPStatus < 200 || g.HTTPStatus >= 300 || !validDigest(g.ResponseHash) || g.ReceiptHash != "" {
+			return errors.New("acknowledged grant lacks complete response evidence")
+		}
+	case Unknown:
+		if g.ResponseHash != "" || g.ReceiptHash != "" {
+			return errors.New("unknown grant has definitive outcome evidence")
+		}
+	case ReconciledApplied, ReconciledNotApplied:
+		if g.ResponseHash != "" || !validDigest(g.ReceiptHash) || g.ReceiptPublicKey == "" {
+			return errors.New("reconciled grant lacks signed evidence")
+		}
+	default:
+		return errors.New("unknown grant state")
+	}
+	switch g.State {
+	case Reserved, Acknowledged, Unknown, ReconciledApplied, ReconciledNotApplied:
+		if g.ReceiptPublicKey != "" {
+			if !validDigest(g.OperationID) {
+				return errors.New("receipt-enabled reservation lacks operation identifier")
+			}
+		} else if g.OperationID != "" {
+			return errors.New("operation identifier without receipt policy")
+		}
+	default:
+		if g.OperationID != "" {
+			return errors.New("unused grant has operation identifier")
+		}
+	}
+	return nil
+}
+
 func (s *Store) validateTransition(kind, key string, g Grant) error {
 	old, exists := s.grants[key]
 	if kind == "issue" || kind == "propose" {
@@ -182,16 +254,8 @@ func (s *Store) validateTransition(kind, key string, g Grant) error {
 		if kind == "propose" {
 			expected = Pending
 		}
-		if exists || g.State != expected || g.Actor == "" || g.Tool == "" || g.ArgsHash == "" || g.PolicyHash == "" || g.ExpiresAt <= 0 {
+		if exists || g.State != expected {
 			return errors.New("invalid issue")
-		}
-		if g.ReceiptHash != "" || g.OperationID != "" {
-			return errors.New("new grant has dispatch evidence")
-		}
-		if g.ReceiptPublicKey != "" {
-			if _, err := receipt.PublicKey(g.ReceiptPublicKey); err != nil {
-				return err
-			}
 		}
 		return nil
 	}
@@ -199,8 +263,7 @@ func (s *Store) validateTransition(kind, key string, g Grant) error {
 		return errors.New("grant binding changed")
 	}
 	if kind == "reserve" && g.ReceiptPublicKey != "" {
-		b, err := hex.DecodeString(g.OperationID)
-		if err != nil || len(b) != sha256.Size || hex.EncodeToString(b) != g.OperationID || s.operations[g.OperationID] != "" {
+		if s.operations[g.OperationID] != "" {
 			return errors.New("invalid or reused operation identifier")
 		}
 	} else if old.OperationID != g.OperationID {
@@ -280,7 +343,7 @@ func (s *Store) validateEvent(e event) error {
 		return errors.New("missing event timestamp")
 	}
 	if e.Kind == "deny" {
-		if e.Denial == nil || !e.Denial.Reason.valid() || e.Grant != nil || e.Key != "" || e.Proposal != nil || e.Receipt != nil {
+		if e.Denial == nil || !e.Denial.Reason.valid() || e.Denial.Actor == "" || len(e.Denial.Actor) > 256 || len(e.Denial.Tool) > 256 || (e.Denial.GrantHash != "" && !validDigest(e.Denial.GrantHash)) || e.Grant != nil || e.Key != "" || e.Proposal != nil || e.Receipt != nil {
 			return errors.New("invalid denial")
 		}
 		return nil
@@ -288,12 +351,14 @@ func (s *Store) validateEvent(e event) error {
 	if e.Denial != nil || e.Grant == nil {
 		return errors.New("invalid grant event")
 	}
-	d, err := hex.DecodeString(e.Key)
-	if err != nil || len(d) != sha256.Size {
+	if !validDigest(e.Key) {
 		return errors.New("invalid grant identifier")
 	}
+	if err := validateGrantShape(*e.Grant); err != nil {
+		return err
+	}
 	if e.Kind == "propose" {
-		if e.Proposal == nil || digest([]byte(e.Proposal.ID)) != e.Key || len(e.Proposal.Sealed) < 16 || e.Proposal.TTLSeconds <= 0 {
+		if e.Proposal == nil || !validDigest(e.Proposal.ID) || digest([]byte(e.Proposal.ID)) != e.Key || len(e.Proposal.Sealed) < 29 || len(e.Proposal.Sealed) > maxBody+28 || e.Proposal.TTLSeconds <= 0 || e.Proposal.TTLSeconds > 86400 {
 			return errors.New("invalid proposal")
 		}
 	} else if e.Proposal != nil {
