@@ -11,6 +11,10 @@ import (
 
 const maxPending = 20
 
+// maxPendingPerActor bounds one actor's share of the global pending
+// capacity so a single actor cannot starve the operator inbox.
+const maxPendingPerActor = 5
+
 type proposal struct {
 	ID         string `json:"id"`
 	TTLSeconds int64  `json:"ttl_seconds"`
@@ -30,6 +34,11 @@ type RequestView struct {
 	PolicyHash   string `json:"policy_sha256"`
 	ExpiresAt    int64  `json:"expires_at_unix_nano"`
 	CanApprove   bool   `json:"can_approve"`
+	// Unreadable marks a pending request whose sealed arguments could not
+	// be opened (wrong/rotated request key or corrupted ciphertext). Its
+	// metadata and digests stay visible so the operator can still reject
+	// it; it can never be approved in this state and ArgsJSON is empty.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 type Proposed struct {
 	ID        string `json:"request_id"`
@@ -113,13 +122,16 @@ func (g *Gateway) Propose(actor, tool, clientKey string, args json.RawMessage, t
 		return Proposed{ID: id, State: old.State, ExpiresAt: old.ExpiresAt}, nil
 	}
 	now := g.now()
-	pending := 0
+	pending, pendingForActor := 0, 0
 	for _, a := range s.grants {
 		if a.State == Pending && a.ExpiresAt > now.UnixNano() {
 			pending++
+			if a.Actor == actor {
+				pendingForActor++
+			}
 		}
 	}
-	if pending >= maxPending {
+	if pending >= maxPending || pendingForActor >= maxPendingPerActor {
 		return Proposed{}, errors.New("pending approval capacity reached")
 	}
 	a := Grant{Actor: actor, Tool: tool, ArgsHash: digest(b), PolicyHash: policy.hash, ReceiptPublicKey: policy.ReceiptPublicKey, ExpiresAt: now.Add(ttl).UnixNano(), State: Pending}
@@ -134,7 +146,9 @@ func (g *Gateway) Propose(actor, tool, clientKey string, args json.RawMessage, t
 }
 
 // PendingRequests decrypts pending arguments only for the operator API.
-// Expired proposals are not returned and cannot be approved.
+// Expired proposals are not returned and cannot be approved. A proposal
+// that cannot be unsealed degrades per item (Unreadable) instead of
+// hiding every other pending request from the operator.
 func (g *Gateway) PendingRequests() ([]RequestView, error) {
 	if g.requestCipher == nil {
 		return nil, ErrUnavailable
@@ -152,17 +166,20 @@ func (g *Gateway) PendingRequests() ([]RequestView, error) {
 		if a.State != Pending || a.ExpiresAt <= now {
 			continue
 		}
+		view := RequestView{ID: p.ID, Actor: a.Actor, Tool: a.Tool, ArgsHash: a.ArgsHash, PolicyHash: a.PolicyHash, ExpiresAt: a.ExpiresAt, ExpiresAtUTC: time.Unix(0, a.ExpiresAt).UTC().Format(time.RFC3339)}
 		b, err := g.unseal(p, a)
 		if err != nil {
-			return nil, err
+			view.Unreadable = true
+			out = append(out, view)
+			continue
 		}
 		policy, ok := g.policies[a.Tool]
-		canApprove := ok && policy.hash == a.PolicyHash && policy.permits(a.Actor, b)
-		var target string
-		if canApprove {
-			target = policy.URL
+		view.CanApprove = ok && policy.hash == a.PolicyHash && policy.permits(a.Actor, b)
+		if view.CanApprove {
+			view.Target = policy.URL
 		}
-		out = append(out, RequestView{ID: p.ID, Actor: a.Actor, Tool: a.Tool, Target: target, ArgsJSON: string(b), ArgsHash: a.ArgsHash, PolicyHash: a.PolicyHash, ExpiresAt: a.ExpiresAt, ExpiresAtUTC: time.Unix(0, a.ExpiresAt).UTC().Format(time.RFC3339), CanApprove: canApprove})
+		view.ArgsJSON = string(b)
+		out = append(out, view)
 	}
 	slices.SortFunc(out, func(a, b RequestView) int { return strings.Compare(a.ID, b.ID) })
 	return out, nil
