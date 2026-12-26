@@ -125,7 +125,7 @@ curl -sS http://127.0.0.1:8080/v1/invoke \
   -d '{"tool":"write","grant":"<grant>","args":{"value":1}}'
 ```
 
-The first acknowledged invocation returns its HTTP status, response SHA-256 and base64-encoded response bytes. Repeats return the persisted status and digest, not the response body. The ledger does not store raw arguments, results, or grant credentials in plaintext. An operator can inspect and revoke an unused grant with `POST /v1/revoke` and body `{"grant":"<grant>"}`.
+The first acknowledged invocation returns its HTTP status, response SHA-256 and base64-encoded response bytes unless the exact configured downstream bearer appears in the body. In that case Proofgate records the acknowledgment and withholding flag but omits both body and digest. This catches accidental literal credential echoes, not encoded or transformed secrets; a trusted target must not return credentials. Repeats return the persisted status and digest, not the response body. The ledger does not store raw arguments, results, or grant credentials in plaintext. An operator can inspect and revoke an unused grant with `POST /v1/revoke` and body `{"grant":"<grant>"}`.
 
 Use exactly the approved JSON representation. Insignificant whitespace is ignored; object order and number spelling are significant. Duplicate object keys are rejected.
 

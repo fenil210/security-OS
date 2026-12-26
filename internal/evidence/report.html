@@ -28,6 +28,7 @@
 {{if .OperationID}}<dt>Operation ID</dt><dd class="digest">{{.OperationID}}</dd>{{end}}
 {{if .HTTPStatus}}<dt>HTTP status</dt><dd>{{.HTTPStatus}}</dd>{{end}}
 {{if .ResponseHash}}<dt>Response digest</dt><dd class="digest">{{.ResponseHash}}</dd>{{end}}
+{{if .ResponseSuppressed}}<dt>Response body</dt><dd>Withheld: contained a configured target credential; no digest retained.</dd>{{end}}
 {{if .ReceiptHash}}<dt>Signed receipt digest</dt><dd class="digest">{{.ReceiptHash}}</dd>{{end}}
 {{if .TargetEvidenceHash}}<dt>Target evidence digest</dt><dd class="digest">{{.TargetEvidenceHash}}</dd>{{end}}
 <dt>Record digest</dt><dd class="digest">{{.RecordHash}}</dd>

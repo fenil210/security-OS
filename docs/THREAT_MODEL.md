@@ -9,7 +9,7 @@ Proofgate is a developer-operated boundary for tool-using agents. It evaluates a
 - **Evidence:** decision record, dispatch attempt, downstream receipt, and independently observed test effect.
 - **Availability:** a denied, interrupted or uncertain request must not be reported as successfully completed.
 
-Agent-generated arguments, tool output and other external text are data. They cannot elevate authority. An upstream adapter must authenticate the actor; the JSON field `actor` on a caller-provided request is not proof of identity. The gateway owns decisions and grant consumption. A downstream tool must enforce its own permissions; callers that bypass the gateway remain outside the assurance boundary. A dedicated process-held target bearer can restrict access to the gateway. The agent and operator credentials are not forwarded downstream. The operator must isolate the gateway process and credential from the agent.
+Agent-generated arguments, tool output and other external text are data. They cannot elevate authority. An upstream adapter must authenticate the actor; the JSON field `actor` on a caller-provided request is not proof of identity. The gateway owns decisions and grant consumption. A downstream tool must enforce its own permissions; callers that bypass the gateway remain outside the assurance boundary. A dedicated process-held target bearer can restrict access to the gateway. The agent and operator credentials are not forwarded downstream. The operator must isolate the gateway process and credential from the agent. A literal downstream bearer echoed in a response is withheld; this is defense in depth, not general data-loss prevention or protection from a malicious target transforming secrets.
 
 ## Execution outcomes
 
@@ -17,7 +17,7 @@ Agent-generated arguments, tool output and other external text are data. They ca
 |---|---|
 | Denied | No dispatch through the gateway was authorized. The failed invocation is audited if the caller is authenticated. |
 | Reserved | Authorization was checked and a durable attempt was reserved. No success asserted. |
-| Acknowledged | A complete 2xx HTTP response was received and its digest recorded. The response alone does not prove the effect. |
+| Acknowledged | A complete 2xx HTTP response was received. The gateway records its digest unless a literal configured downstream credential was found in the body, in which case it records withholding without body or digest. The response alone does not prove the effect. |
 | Reconciled applied / not applied | A verified statement from the historically pinned target key asserts the outcome for this operation. The target’s honesty remains a trust assumption. |
 | Unknown | Dispatch may have reached the target; outcome cannot be established. Do not automatically re-execute a non-idempotent operation. |
 

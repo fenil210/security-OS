@@ -52,6 +52,17 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 			http.Error(w, "unauthorized", 401)
 			return
 		}
+		if r.URL.Query().Get("echo") == "1" {
+			rec := httptest.NewRecorder()
+			ledger.ServeHTTP(rec, r)
+			if rec.Code != 200 {
+				t.Error("echo fixture did not commit")
+				http.Error(w, "fixture failed", 503)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"diagnostic": "Bearer " + targetToken})
+			return
+		}
 		if r.URL.Query().Get("lost") == "1" {
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -76,7 +87,8 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 		ledger.ServeHTTP(w, r)
 	}))
 	defer target.Close()
-	store, err := gateway.Open(filepath.Join(t.TempDir(), "events.ndjson"))
+	ledgerPath := filepath.Join(t.TempDir(), "events.ndjson")
+	store, err := gateway.Open(ledgerPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +100,9 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 	lostPolicy.ReceiptPublicKey = base64.StdEncoding.EncodeToString(pub)
 	lostPolicy.Actors = []string{"alice"}
 	lostPolicy.Description = "Write to the synthetic target and lose the reply."
-	g, err := gateway.New(store, map[string]gateway.Policy{"write": policy(target.URL + "/effect"), "lost": lostPolicy}, gateway.Options{RequestKey: bytes.Repeat([]byte{5}, 32), TargetTokens: map[string]string{"TEST_TARGET": targetToken}})
+	echoPolicy := policy(target.URL + "/effect?echo=1")
+	echoPolicy.Actors = []string{"alice"}
+	g, err := gateway.New(store, map[string]gateway.Policy{"write": policy(target.URL + "/effect"), "lost": lostPolicy, "echo": echoPolicy}, gateway.Options{RequestKey: bytes.Repeat([]byte{5}, 32), TargetTokens: map[string]string{"TEST_TARGET": targetToken}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +159,7 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 	for _, tc := range []struct {
 		session  *mcp.ClientSession
 		expected []string
-	}{{a, []string{"lost", "write"}}, {b, []string{"write"}}} {
+	}{{a, []string{"echo", "lost", "write"}}, {b, []string{"write"}}} {
 		result := call(tc.session, "proofgate_tools", struct{}{}, false)
 		raw, err := json.Marshal(result.StructuredContent)
 		if err != nil {
@@ -356,7 +370,54 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 		t.Fatalf("reconciled retry=%+v", out)
 	}
 
-	if got := ledger.Snapshot(); len(got) != 2 || got[0].OperationID != "mcp<sample>" || got[1].OperationID != "lost" {
+	echoArgs := json.RawMessage(`{"operation_id":"echo","value":1}`)
+	echoToken, err := g.Issue("alice", "echo", echoArgs, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	echoed := call(a, "proofgate_invoke", InvokeInput{Tool: "echo", Grant: echoToken, ArgsJSON: string(echoArgs)}, false)
+	encoded, err := json.Marshal(echoed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, []byte(targetToken)) {
+		t.Fatal("target credential escaped through the SDK response")
+	}
+	suppressed := parseResult(echoed)
+	if suppressed.State != gateway.Acknowledged || !suppressed.ResponseSuppressed || suppressed.ResponseHash != "" || suppressed.ResponseText != "" || suppressed.ResponseBase64 != "" {
+		t.Fatal("credential-bearing result not withheld")
+	}
+	repeated := parseResult(call(a, "proofgate_invoke", InvokeInput{Tool: "echo", Grant: echoToken, ArgsJSON: string(echoArgs)}, false))
+	if !repeated.Duplicate || !repeated.ResponseSuppressed {
+		t.Fatal("withheld acknowledgment was lost on retry")
+	}
+	status := parseStatus(call(a, "proofgate_status", StatusInput{Grant: echoToken}, false))
+	if !status.ResponseSuppressed || status.ResponseHash != "" || status.Eligible {
+		t.Fatal("withheld outcome not persisted")
+	}
+	if got := ledger.Snapshot(); len(got) != 3 || got[0].OperationID != "mcp<sample>" || got[1].OperationID != "lost" || got[2].OperationID != "echo" {
 		t.Fatalf("independent target effects=%v", got)
 	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	inspection, err := gateway.InspectTimeline(ledgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := inspection.Events[len(inspection.Events)-1]
+	if last.Tool != "echo" || last.State != gateway.Acknowledged || !last.ResponseSuppressed || last.ResponseHash != "" {
+		t.Fatal("persisted timeline did not retain withheld-response outcome")
+	}
+	data, err := os.ReadFile(ledgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The precise echo is JSON-encoded by the independent target.
+	echoBody, _ := json.Marshal(map[string]string{"diagnostic": "Bearer " + targetToken})
+	echoBody = append(echoBody, '\n')
+	if bytes.Contains(data, []byte(targetToken)) || bytes.Contains(data, []byte(receipt.SHA256(echoBody))) {
+		t.Fatal("credential or credential-bearing response digest persisted")
+	}
+
 }
