@@ -126,6 +126,9 @@ func operatorCommand(command string, args []string) error {
 	if selected == nil {
 		return errors.New("pending request not found; it may be expired or already decided")
 	}
+	if command == "approve" && selected.Unreadable {
+		return errors.New("request arguments are unreadable (request key mismatch or corrupted ciphertext); it can only be rejected")
+	}
 	if command == "approve" && !selected.CanApprove {
 		return errors.New("request cannot be approved under current policy")
 	}
