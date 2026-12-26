@@ -1,0 +1,101 @@
+{
+  "scope": "synthetic loopback target; preissued grants for dispatch measurement; filesystem and Python HTTP client/in-memory target overhead included; per-call latency excludes executor queue wait",
+  "environment": {
+    "platform": "Linux",
+    "arch": "x86_64",
+    "logical_cpus": 9,
+    "python": "3.12.16",
+    "proofgate": "proofgate v0.0.0-20261226004401-37a991a16db1 revision=37a991a16db141d43fdff01b58c96b8f2501bfc7 modified=false"
+  },
+  "operations_per_trial": 100,
+  "concurrency": 4,
+  "repeats": 3,
+  "trials": [
+    {
+      "trial": 1,
+      "order": "direct,gateway",
+      "grant_issuance": {
+        "operations": 100,
+        "seconds": 0.1215,
+        "ops_per_second": 822.93,
+        "p50_ms": 4.191,
+        "p95_ms": 8.184,
+        "max_ms": 12.353
+      },
+      "direct_http": {
+        "operations": 100,
+        "seconds": 0.2416,
+        "ops_per_second": 413.88,
+        "p50_ms": 9.498,
+        "p95_ms": 13.735,
+        "max_ms": 16.176
+      },
+      "approved_gateway_http": {
+        "operations": 100,
+        "seconds": 0.1766,
+        "ops_per_second": 566.4,
+        "p50_ms": 5.155,
+        "p95_ms": 17.989,
+        "max_ms": 26.373
+      }
+    },
+    {
+      "trial": 2,
+      "order": "gateway,direct",
+      "grant_issuance": {
+        "operations": 100,
+        "seconds": 0.064,
+        "ops_per_second": 1561.48,
+        "p50_ms": 2.276,
+        "p95_ms": 4.408,
+        "max_ms": 7.243
+      },
+      "direct_http": {
+        "operations": 100,
+        "seconds": 0.1125,
+        "ops_per_second": 889.05,
+        "p50_ms": 4.328,
+        "p95_ms": 6.227,
+        "max_ms": 7.765
+      },
+      "approved_gateway_http": {
+        "operations": 100,
+        "seconds": 0.1319,
+        "ops_per_second": 758.17,
+        "p50_ms": 5.026,
+        "p95_ms": 7.186,
+        "max_ms": 9.466
+      }
+    },
+    {
+      "trial": 3,
+      "order": "direct,gateway",
+      "grant_issuance": {
+        "operations": 100,
+        "seconds": 0.0598,
+        "ops_per_second": 1671.03,
+        "p50_ms": 2.007,
+        "p95_ms": 4.333,
+        "max_ms": 6.543
+      },
+      "direct_http": {
+        "operations": 100,
+        "seconds": 0.122,
+        "ops_per_second": 819.48,
+        "p50_ms": 4.579,
+        "p95_ms": 6.999,
+        "max_ms": 8.056
+      },
+      "approved_gateway_http": {
+        "operations": 100,
+        "seconds": 0.1452,
+        "ops_per_second": 688.94,
+        "p50_ms": 5.194,
+        "p95_ms": 9.709,
+        "max_ms": 15.717
+      }
+    }
+  ],
+  "verified_target_effects": 602,
+  "verified_gateway_acknowledgments": 301
+}

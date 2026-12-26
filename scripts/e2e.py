@@ -10,7 +10,6 @@ import concurrent.futures
 import http.client
 import http.server
 import json
-import os
 from pathlib import Path
 import secrets
 import selectors
@@ -20,6 +19,7 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+from receipt_demo import demo_env
 
 
 class Witness(http.server.BaseHTTPRequestHandler):
@@ -59,7 +59,7 @@ def main(binary, report_dir=None):
     thread.start()
     admin, alice, bob, request_key, target_key = (secrets.token_hex(32) for _ in range(5))
     Witness.bearer = target_key
-    env = dict(os.environ, PG_ADMIN=admin, PG_ALICE=alice, PG_BOB=bob, PG_REQUEST_KEY=request_key, PG_TARGET=target_key, PROOFGATE_ADMIN_TOKEN=admin)
+    env = demo_env(PG_ADMIN=admin, PG_ALICE=alice, PG_BOB=bob, PG_REQUEST_KEY=request_key, PG_TARGET=target_key, PROOFGATE_ADMIN_TOKEN=admin)
     process = None
     try:
         with tempfile.TemporaryDirectory() as d:
@@ -119,7 +119,7 @@ def main(binary, report_dir=None):
                 return {"tool": "write", "grant": body["grant"], "args": op}
 
             def cmd(*args):
-                return subprocess.run([binary, *args], check=True, capture_output=True, text=True).stdout
+                return subprocess.run([binary, *args], check=True, capture_output=True, text=True, env=demo_env()).stdout
 
             # The effect endpoint cannot be reached using either no credential
             # or the authenticated agent's gateway credential.
