@@ -306,3 +306,95 @@ func TestReceiptCannotCrossIndependentLedgers(t *testing.T) {
 		}
 	}
 }
+
+// Revoking a compromised target key must cover old unknown grants, not only
+// newly issued grants under the current key. Historical evidence is immutable.
+func TestRevokedReceiptKeyCannotReconcileHistoricalReservation(t *testing.T) {
+	oldPub, oldPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey := base64.StdEncoding.EncodeToString(oldPub)
+	signed := make(chan receipt.Signed, 2)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		rc, err := receipt.Sign(oldPriv, receipt.Statement{OperationID: r.Header.Get("Proofgate-Operation-ID"), ArgsSHA256: receipt.SHA256(b), PolicySHA256: r.Header.Get("Proofgate-Policy-SHA256"), Outcome: receipt.Applied, EvidenceSHA256: receipt.SHA256([]byte("synthetic target evidence")), ObservedAtUnixNano: time.Now().UnixNano()})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		signed <- rc
+		panic(http.ErrAbortHandler)
+	}))
+	defer target.Close()
+	p := policyForTest(target.URL)
+	p.ReceiptPublicKey = oldKey
+	policies := map[string]Policy{"write": p}
+	path := filepath.Join(t.TempDir(), "ledger.ndjson")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := New(s, policies, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := json.RawMessage(`{"operation_id":"key-rotation","value":1}`)
+	var receipts []receipt.Signed
+	var grants []string
+	for i := 0; i < 2; i++ {
+		grant, err := g.Issue("alice", "write", args, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := g.Invoke(context.Background(), "alice", "write", grant, args)
+		if err != nil || got.State != Unknown {
+			t.Fatalf("invoke: %+v %v", got, err)
+		}
+		grants = append(grants, grant)
+		select {
+		case r := <-signed:
+			receipts = append(receipts, r)
+		case <-time.After(time.Second):
+			t.Fatal("missing receipt")
+		}
+	}
+	if st, err := g.Reconcile(receipts[0]); err != nil || st != ReconciledApplied {
+		t.Fatalf("baseline: %s %v", st, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	opts := Options{RevokedReceiptKeys: []string{oldKey}}
+	if _, err := New(s, policies, opts); err == nil {
+		t.Fatal("active revoked signer accepted")
+	}
+	p.ReceiptPublicKey = base64.StdEncoding.EncodeToString(newPub)
+	policies["write"] = p
+	g, err = New(s, policies, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = g.Reconcile(receipts[1]); !errors.Is(err, ErrDenied) {
+		t.Fatalf("revoked signer accepted: %v", err)
+	}
+	if st, err := g.Status("alice", grants[1]); err != nil || st.State != Unknown {
+		t.Fatalf("unknown changed: %+v %v", st, err)
+	}
+	if st, err := g.Status("alice", grants[0]); err != nil || st.State != ReconciledApplied {
+		t.Fatalf("historical event rewritten: %+v %v", st, err)
+	}
+}

@@ -5,6 +5,7 @@ No external services, credentials, or real side effects. The crash is placed
 after the target commits but before it returns a response, without sleeps.
 """
 import argparse
+import base64
 import concurrent.futures
 import http.client
 import http.server
@@ -71,6 +72,18 @@ def main(binary, report_dir=None):
                 "agent_token_envs": {"alice": "PG_ALICE", "bob": "PG_BOB"},
                 "tools": {"write": {"url": f"http://127.0.0.1:{target.server_port}/effect", "actors": ["alice","bob"], "max_ttl_seconds": 3600, "max_argument_bytes": 4096, "auth_token_env":"PG_TARGET","credential_version":"test-v1"}}
             }))
+            # The deployed configuration must reject a currently pinned key
+            # listed as revoked. This is a process-start check, not a mock.
+            revoked_config = root / "revoked-config.json"
+            revoked = json.loads(config.read_text())
+            revoked_key = base64.b64encode(bytes(range(32))).decode()
+            revoked["tools"]["write"]["receipt_public_key"] = revoked_key
+            revoked["revoked_receipt_public_keys"] = [revoked_key]
+            revoked_config.write_text(json.dumps(revoked))
+            bad = subprocess.run(
+                [binary, "serve", "--config", str(revoked_config), "--ledger", str(root / "revoked.ndjson"),
+                 "--listen", "127.0.0.1:0"], env=env, capture_output=True, text=True, timeout=10)
+            assert bad.returncode != 0 and "active policy pins a revoked receipt key" in bad.stderr
             url = ""
 
             def start():
@@ -213,7 +226,7 @@ def main(binary, report_dir=None):
             rejected_report = subprocess.run([binary,"report","--ledger",str(corrupt)],
                                              capture_output=True)
             assert rejected_report.returncode != 0 and not rejected_report.stdout
-            print("PASS: direct target authentication and credential isolation; actor and argument binding; concurrent retry; encrypted proposal survives restart and operator confirms exact request; actual process kill after independent target commit; restart preserves unknown; no repeat effect; prefix checkpoint, verified HTML/JSON inspection, and truncation rejection")
+            print("PASS: revoked signer startup rejection; direct target authentication and credential isolation; actor and argument binding; concurrent retry; encrypted proposal survives restart and operator confirms exact request; actual process kill after independent target commit; restart preserves unknown; no repeat effect; prefix checkpoint, verified HTML/JSON inspection, and truncation rejection")
             print(json.dumps(report, indent=2))
     finally:
         Witness.release.set()

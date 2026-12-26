@@ -146,10 +146,11 @@ func readJSON(path string, v any) error {
 }
 
 type config struct {
-	AdminTokenEnv  string                    `json:"admin_token_env"`
-	AgentTokenEnvs map[string]string         `json:"agent_token_envs"`
-	Tools          map[string]gateway.Policy `json:"tools"`
-	RequestKeyEnv  string                    `json:"request_key_env,omitempty"`
+	AdminTokenEnv      string                    `json:"admin_token_env"`
+	AgentTokenEnvs     map[string]string         `json:"agent_token_envs"`
+	Tools              map[string]gateway.Policy `json:"tools"`
+	RequestKeyEnv      string                    `json:"request_key_env,omitempty"`
+	RevokedReceiptKeys []string                  `json:"revoked_receipt_public_keys,omitempty"`
 }
 
 func serve(args []string) error {
@@ -209,7 +210,7 @@ func serve(args []string) error {
 			targetTokens[p.AuthTokenEnv] = token
 		}
 	}
-	g, err := gateway.New(s, cfg.Tools, gateway.Options{RequestKey: requestKey, TargetTokens: targetTokens})
+	g, err := gateway.New(s, cfg.Tools, gateway.Options{RequestKey: requestKey, TargetTokens: targetTokens, RevokedReceiptKeys: cfg.RevokedReceiptKeys})
 	if err != nil {
 		return err
 	}
