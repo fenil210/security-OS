@@ -37,6 +37,7 @@ jobs:
           fi
       - run: python3 scripts/console_browser.py ./proofgate --screenshot console-desktop.png
       - run: python3 scripts/receipt_demo.py ./proofgate ./receipt-target --browser --screenshot console-unknown.png
+      - run: python3 scripts/receipt_demo.py ./proofgate ./receipt-target --guided --browser --screenshot console-guided.png
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: console-synthetic-preview
@@ -45,6 +46,9 @@ jobs:
             console-desktop-mobile.png
             console-unknown.png
             console-unknown-mobile.png
+            console-guided.png
+            console-guided-mobile.png
+            console-guided-approval.png
           if-no-files-found: error
           retention-days: 7
   native-arm:

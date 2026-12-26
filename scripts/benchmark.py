@@ -24,6 +24,12 @@ from e2e import Witness
 from receipt_demo import request, start, stop
 
 
+class BenchmarkTarget(ThreadingHTTPServer):
+    # Keep the fixture accept backlog above the maximum client concurrency.
+    # A default five-connection backlog can dominate the direct path tail.
+    request_queue_size = 128
+
+
 def measure(fn, items, concurrency):
     def timed(item):
         started = time.perf_counter_ns()
@@ -50,7 +56,7 @@ def verify_effects(ids):
 def main(binary, operations, concurrency, repeats):
     binary = str(Path(binary).resolve())
     Witness.effects.clear()
-    target = ThreadingHTTPServer(("127.0.0.1",0), Witness)
+    target = BenchmarkTarget(("127.0.0.1",0), Witness)
     threading.Thread(target=target.serve_forever,daemon=True).start()
     admin,agent,target_key=(secrets.token_hex(32) for _ in range(3))
     Witness.bearer=target_key

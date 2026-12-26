@@ -4,6 +4,7 @@ restarts, and independently supplies signed evidence to the operator.
 No external network or real effect. Build both binaries before running.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import shutil
 import selectors
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -48,7 +50,8 @@ def stop(p):
         p.stderr.close()
 
 
-def reconcile_browser(origin, admin, agent, token, receipt_path, signed, screenshot):
+@contextmanager
+def browser_console(origin, admin):
     from playwright.sync_api import sync_playwright, expect
     with sync_playwright() as p:
         opts={"headless":True}
@@ -63,46 +66,86 @@ def reconcile_browser(origin, admin, agent, token, receipt_path, signed, screens
             page.get_by_label("Operator token").fill(admin)
             page.get_by_role("button",name="Unlock inbox").click()
             expect(page.get_by_role("heading",name="Approval inbox")).to_be_visible()
-            # The manually issued grant example deliberately has no request
-            # encryption key; the unknown inbox is still available.
-            page.get_by_role("button",name="Unknown outcomes").click()
-            expect(page.get_by_role("heading",name="Unknown outcomes")).to_be_visible()
-            expect(page.locator("#unknown-count")).to_have_text("1")
-            expect(page.locator("#unknown-operation")).to_have_text(signed["statement"]["operation_id"])
-            bad=receipt_path.with_name("wrong-receipt.json")
-            altered=json.loads(receipt_path.read_text())
-            altered["statement"]["operation_id"]="0"*64
-            bad.write_text(json.dumps(altered))
-            page.locator("#receipt-file").set_input_files(str(bad))
-            expect(page.locator("#receipt-error")).to_contain_text("does not match")
-            expect(page.get_by_role("button",name="Review receipt")).to_be_disabled()
-            page.locator("#receipt-file").set_input_files(str(receipt_path))
-            expect(page.locator("#receipt-json")).to_have_text(receipt_path.read_text())
-            expect(page.locator("#receipt-evidence")).to_contain_text(signed["statement"]["evidence_sha256"])
-            if screenshot:
-                screenshot.parent.mkdir(parents=True,exist_ok=True)
-                page.screenshot(path=str(screenshot),full_page=True)
-                page.set_viewport_size({"width":390,"height":844})
-                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                page.screenshot(path=str(screenshot.with_name(screenshot.stem+"-mobile.png")),full_page=True)
-                page.set_viewport_size({"width":1280,"height":900})
-            page.get_by_role("button",name="Review receipt").click()
-            expect(page.get_by_role("button",name="Confirm decision")).to_be_disabled()
-            page.get_by_role("button",name="Cancel",exact=True).click()
-            expect(page.get_by_role("dialog")).not_to_be_visible()
-            assert request(origin,"/v1/status",agent,{"grant":token})["state"]=="unknown"
-            page.get_by_role("button",name="Review receipt").click()
-            page.get_by_label('Type "reconcile" to confirm').fill("reconcile")
-            page.get_by_role("button",name="Confirm decision").click()
-            expect(page.get_by_role("status")).to_contain_text("Signed statement accepted")
-            expect(page.locator("#unknown-count")).to_have_text("0")
-            assert request(origin,"/v1/status",agent,{"grant":token})["state"]=="reconciled_applied"
+            yield page,expect
             assert not errors,errors
         finally:
             browser.close()
 
 
-def run(binary, target, report_dir, browser=False, screenshot=None):
+def approve_browser(origin, admin, agent, token, args, screenshot):
+    with browser_console(origin,admin) as (page,expect):
+        expect(page.locator("#count")).to_have_text("1")
+        expect(page.locator("#arguments")).to_have_text(json.dumps(args,separators=(",",":")))
+        if screenshot:
+            screenshot.parent.mkdir(parents=True,exist_ok=True)
+            page.screenshot(path=str(screenshot.with_name(screenshot.stem+"-approval.png")),full_page=True)
+        page.get_by_role("button",name="Approve exact request").click()
+        page.get_by_label('Type "approve" to confirm').fill("approve")
+        page.get_by_role("button",name="Confirm decision").click()
+        expect(page.get_by_role("status")).to_contain_text("Approved")
+        assert request(origin,"/v1/status",agent,{"grant":token})["state"]=="available"
+
+
+def wait_for_operator(origin, agent, token, expected, instruction):
+    print(instruction, flush=True)
+    while True:
+        try:
+            input("Press Enter after completing that step in the console (Ctrl-C to quit): ")
+        except EOFError:
+            raise SystemExit("Guided demo stopped. Temporary services and credentials will be removed.")
+        actual=request(origin,"/v1/status",agent,{"grant":token})
+        if actual["state"]==expected:
+            if expected=="available" and not actual["eligible"]:
+                raise SystemExit("The approved request expired. Restart the disposable demo.")
+            print("Verified gateway state:",expected,flush=True)
+            return
+        if expected=="available" and actual["expires_at_unix_nano"]<=time.time_ns():
+            raise SystemExit("The request expired. Restart the disposable demo.")
+        if actual["state"] in ("rejected","revoked","reconciled_not_applied"):
+            raise SystemExit("The operator declined the demo operation. No retry will be made.")
+        print("Current gateway state:",actual["state"],flush=True)
+
+
+def reconcile_browser(origin, admin, agent, token, receipt_path, signed, screenshot):
+    with browser_console(origin,admin) as (page,expect):
+        # The manually issued grant variant has no request encryption key;
+        # the unknown inbox must still be available.
+        page.get_by_role("button",name="Unknown outcomes").click()
+        expect(page.get_by_role("heading",name="Unknown outcomes")).to_be_visible()
+        expect(page.locator("#unknown-count")).to_have_text("1")
+        expect(page.locator("#unknown-operation")).to_have_text(signed["statement"]["operation_id"])
+        bad=receipt_path.with_name("wrong-receipt.json")
+        altered=json.loads(receipt_path.read_text())
+        altered["statement"]["operation_id"]="0"*64
+        bad.write_text(json.dumps(altered))
+        page.locator("#receipt-file").set_input_files(str(bad))
+        expect(page.locator("#receipt-error")).to_contain_text("does not match")
+        expect(page.get_by_role("button",name="Review receipt")).to_be_disabled()
+        page.locator("#receipt-file").set_input_files(str(receipt_path))
+        expect(page.locator("#receipt-json")).to_have_text(receipt_path.read_text())
+        expect(page.locator("#receipt-evidence")).to_contain_text(signed["statement"]["evidence_sha256"])
+        if screenshot:
+            screenshot.parent.mkdir(parents=True,exist_ok=True)
+            page.screenshot(path=str(screenshot),full_page=True)
+            page.set_viewport_size({"width":390,"height":844})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.screenshot(path=str(screenshot.with_name(screenshot.stem+"-mobile.png")),full_page=True)
+            page.set_viewport_size({"width":1280,"height":900})
+        page.get_by_role("button",name="Review receipt").click()
+        expect(page.get_by_role("button",name="Confirm decision")).to_be_disabled()
+        page.get_by_role("button",name="Cancel",exact=True).click()
+        expect(page.get_by_role("dialog")).not_to_be_visible()
+        assert request(origin,"/v1/status",agent,{"grant":token})["state"]=="unknown"
+        page.get_by_role("button",name="Review receipt").click()
+        page.get_by_label('Type "reconcile" to confirm').fill("reconcile")
+        page.get_by_role("button",name="Confirm decision").click()
+        expect(page.get_by_role("status")).to_contain_text("Signed statement accepted")
+        expect(page.locator("#unknown-count")).to_have_text("0")
+        assert request(origin,"/v1/status",agent,{"grant":token})["state"]=="reconciled_applied"
+
+def run(binary, target, report_dir, browser=False, screenshot=None, guided=False):
+    if report_dir is not None and report_dir.exists():
+        raise SystemExit("Choose a new report directory; the demo will not overwrite an existing one.")
     binary, target = str(Path(binary).resolve()), str(Path(target).resolve())
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
@@ -130,15 +173,32 @@ def run(binary, target, report_dir, browser=False, screenshot=None):
                     raise AssertionError("ambiguous target arguments accepted")
             assert not target_log.read_bytes()
             config = root / "gateway.json"
-            config.write_text(json.dumps({"admin_token_env":"PG_ADMIN","agent_token_envs":{"alice":"PG_AGENT"},
+            configuration={"admin_token_env":"PG_ADMIN","agent_token_envs":{"alice":"PG_AGENT"},
                 "tools":{"increment":{"url":target_origin+"/effect","actors":["alice"],"max_ttl_seconds":600,
                     "max_argument_bytes":4096,"auth_token_env":"PG_TARGET","credential_version":"demo-v1",
-                    "receipt_public_key":public}}}))
+                    "receipt_public_key":public}}}
+            if guided:
+                configuration["request_key_env"]="PG_REQUEST_KEY"
+                gateway_env["PG_REQUEST_KEY"]=secrets.token_hex(32)
+            config.write_text(json.dumps(configuration))
             gateway_args=[binary,"serve","--config",str(config),"--ledger",str(gateway_log),"--listen","127.0.0.1:0"]
-            if browser: gateway_args.append("--operator-ui")
+            if browser or guided: gateway_args.append("--operator-ui")
             gateway_process,gateway_origin=start(gateway_args,gateway_env,"Proofgate listening on ")
             args = {"delta": 7}
-            token = request(gateway_origin,"/v1/grants",admin,{"actor":"alice","tool":"increment","args":args,"ttl_seconds":600})["grant"]
+            if guided:
+                proposal=request(gateway_origin,"/v1/requests",agent,{"tool":"increment","request_key":secrets.token_hex(16),"args":args,"ttl_seconds":600})
+                assert proposal["state"]=="pending"
+                token=proposal["request_id"]
+                if browser:
+                    approve_browser(gateway_origin,admin,agent,token,args,screenshot)
+                else:
+                    print("\nProofgate guided demo. Everything runs on loopback with disposable credentials.",flush=True)
+                    print("Open:",gateway_origin+"/operator",flush=True)
+                    print("Operator token (temporary):",admin,flush=True)
+                    wait_for_operator(gateway_origin,agent,token,"available","Unlock the console, review {delta: 7}, then type approve to confirm.")
+                assert not target_log.read_bytes(), "approval itself executed a target effect"
+            else:
+                token = request(gateway_origin,"/v1/grants",admin,{"actor":"alice","tool":"increment","args":args,"ttl_seconds":600})["grant"]
             payload = {"tool":"increment","grant":token,"args":args}
             result = request(gateway_origin,"/v1/invoke",agent,payload)
             assert result["state"] == "unknown" and result["operation_id"]
@@ -193,6 +253,14 @@ def run(binary, target, report_dir, browser=False, screenshot=None):
             receipt_path.write_text(json.dumps(signed))
             if browser:
                 reconcile_browser(gateway_origin,admin,agent,token,receipt_path,signed,screenshot)
+            elif guided:
+                exact_path=root/"target-evidence-record.json"
+                exact_path.write_bytes(json.dumps(evidence,separators=(",",":")).encode())
+                print("\nThe target committed one increment, then its HTTP reply was lost. The gateway recorded unknown, not a failure or a retry.",flush=True)
+                print("Independent signed receipt:",receipt_path,flush=True)
+                print("Independent target evidence record:",exact_path,flush=True)
+                print("Verified evidence SHA-256:",signed["statement"]["evidence_sha256"],flush=True)
+                wait_for_operator(gateway_origin,agent,token,"reconciled_applied","Open Unknown outcomes, load receipt.json, review the evidence digest, then type reconcile to confirm.")
             else:
                 command = [binary,"reconcile","--gateway",gateway_origin,"--receipt",str(receipt_path)]
                 cancelled = subprocess.run(command,env=operator_env,input="cancel\n",capture_output=True,text=True)
@@ -228,6 +296,7 @@ def run(binary, target, report_dir, browser=False, screenshot=None):
                 (report_dir/"target-evidence.json").write_text(json.dumps(saved,indent=2)+"\n")
                 (report_dir/"inspection.json").write_text(report)
                 (report_dir/"inspection.html").write_text(html)
+                print("Evidence reports:",report_dir.resolve(),flush=True)
             print("PASS: durable target effect survives target restart; independent receipt retrieval; operator confirmation; one effect; verified reconciliation timeline")
             print(json.dumps({"effect_total":evidence["total"],"effect_records":len(rows),
                               "gateway_state":result["state"],"gateway_records":data["summary"]["records"]},indent=2))
@@ -243,5 +312,9 @@ if __name__ == "__main__":
     p.add_argument("--report-dir",type=Path)
     p.add_argument("--browser",action="store_true",help="use real Chromium local operator console to reconcile")
     p.add_argument("--screenshot",type=Path,help="synthetic unknown-outcome console screenshot")
+    p.add_argument("--guided",action="store_true",help="interactive local approval and signed reconciliation; combine with --browser for the automated guided browser test")
     args = p.parse_args()
-    run(args.proofgate,args.target,args.report_dir,args.browser,args.screenshot)
+    try:
+        run(args.proofgate,args.target,args.report_dir,args.browser,args.screenshot,args.guided)
+    except KeyboardInterrupt:
+        raise SystemExit("Demo stopped. Temporary services and credentials removed.")
