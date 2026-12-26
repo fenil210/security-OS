@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"time"
 	"unicode/utf8"
+
+	"github.com/fenil210/security-OS/receipt"
 )
 
 var (
@@ -23,11 +25,12 @@ var (
 const maxBody = 64 * 1024
 
 type Gateway struct {
-	store         *Store
-	policies      map[string]toolPolicy
-	client        *http.Client
-	now           func() time.Time
-	requestCipher cipher.AEAD
+	store              *Store
+	policies           map[string]toolPolicy
+	client             *http.Client
+	now                func() time.Time
+	requestCipher      cipher.AEAD
+	revokedReceiptKeys map[string]struct{}
 }
 
 type Result struct {
@@ -42,8 +45,9 @@ type Result struct {
 
 // Options holds secrets resolved at the trusted process boundary.
 type Options struct {
-	RequestKey   []byte
-	TargetTokens map[string]string // keyed by operator-configured environment name
+	RequestKey         []byte
+	TargetTokens       map[string]string // keyed by operator-configured environment name
+	RevokedReceiptKeys []string          // canonical base64 Ed25519 public keys
 }
 
 // New copies operator-controlled targets and disables redirects and proxy routing.
@@ -52,6 +56,18 @@ func New(s *Store, policies map[string]Policy, options Options) (*Gateway, error
 	compiled, err := compilePolicies(policies, options.TargetTokens)
 	if err != nil {
 		return nil, err
+	}
+	revoked := make(map[string]struct{}, len(options.RevokedReceiptKeys))
+	for _, key := range options.RevokedReceiptKeys {
+		if _, err := receipt.PublicKey(key); err != nil {
+			return nil, errors.New("invalid revoked receipt public key")
+		}
+		revoked[key] = struct{}{}
+	}
+	for _, p := range compiled {
+		if _, blocked := revoked[p.ReceiptPublicKey]; blocked {
+			return nil, errors.New("active policy pins a revoked receipt key")
+		}
 	}
 	requestKey := options.RequestKey
 	var aead cipher.AEAD
@@ -78,7 +94,7 @@ func New(s *Store, policies map[string]Policy, options Options) (*Gateway, error
 	return &Gateway{store: s, policies: compiled, client: &http.Client{
 		Transport: transport, Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, now: time.Now, requestCipher: aead}, nil
+	}, now: time.Now, requestCipher: aead, revokedReceiptKeys: revoked}, nil
 }
 
 // normalize binds the exact JSON representation after stripping insignificant

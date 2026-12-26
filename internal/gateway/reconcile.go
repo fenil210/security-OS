@@ -43,6 +43,9 @@ func (g *Gateway) Reconcile(r receipt.Signed) (State, error) {
 	if !ok {
 		return "", ErrDenied
 	}
+	if _, blocked := g.revokedReceiptKeys[a.ReceiptPublicKey]; blocked {
+		return "", ErrDenied
+	}
 	state, err := verifyReceipt(a, r)
 	if err != nil {
 		return "", ErrDenied
