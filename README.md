@@ -6,7 +6,7 @@ A target can commit a change and lose its response before the agent sees it. Ret
 
 ## Try the guided demo
 
-Requires Go 1.27.5 and Python 3. Tested native runtimes are Linux amd64, Linux arm64, and macOS arm64. No cloud account, model API key, or external target is needed. The demo uses two real Go processes, disposable local credentials, and a synthetic counter.
+Use Go 1.27.5 (the CI-tested toolchain) and Python 3. Tested native runtimes are Linux amd64, Linux arm64, and macOS arm64. No cloud account, model API key, or external target is needed. The demo uses two real Go processes, disposable local credentials, and a synthetic counter.
 
 ```sh
 git clone https://github.com/fenil210/security-OS.git
@@ -19,6 +19,10 @@ python3 scripts/receipt_demo.py ./proofgate ./receipt-target --guided --report-d
 2. Return to the terminal and press Enter. The target commits the increment, drops its HTTP response, and restarts. Proofgate reports `unknown`.
 3. The demo prints the receipt and exact evidence record paths, and verifies their SHA-256 binding. Open **Unknown outcomes**, load the receipt and type `reconcile`.
 4. Press Enter again. Open `guided-demo/inspection.html`. The target has one effect record, and the gateway has a `reconciled_applied` outcome. The exact target evidence record and signed receipt are also saved, so you can verify the digest again after the services stop.
+
+![Proofgate operator reviewing an exact increment request in the guided demo](docs/images/approval-console.png)
+
+*Actual Chromium screenshot from [the guided CI run](https://github.com/fenil210/security-OS/actions/runs/51873852509), using synthetic data.*
 
 The demo starts each child with only ordinary process settings and its own temporary credentials. It stops both services and removes the temporary credentials when it ends. Exit early with Ctrl-C. It never calls an external service. Use a new report directory on each run.
 
