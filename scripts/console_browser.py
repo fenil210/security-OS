@@ -86,6 +86,8 @@ def run(binary, screenshot=None):
                     page.get_by_role("button", name="Unlock inbox").click()
                     expect(page.get_by_role("heading", name="Approval inbox")).to_be_visible()
                     expect(page.locator("#count")).to_have_text("2")
+                    assert page.locator("#queue .request-key").all_text_contents()==[
+                        "#"+r["request_id"][:8] for r in request(origin,"/v1/requests",admin)]
                     # Queue sort is stable by deterministic ID. Select the exact
                     # request by the API's corresponding sorted list position.
                     entries=request(origin,"/v1/requests",admin)

@@ -28,14 +28,22 @@ function renderQueue() {
     button.className = "request" + (request.request_id === chosen ? " selected" : "");
     button.setAttribute("aria-pressed", String(request.request_id === chosen));
     button.disabled = busy;
+    const rowTitle = document.createElement("div");
+    rowTitle.className = "request-title";
     const title = document.createElement("strong");
     title.textContent = request.tool;
+    const short = document.createElement("span");
+    short.className = "request-key";
+    short.textContent = "#" + request.request_id.slice(0, 8);
+    short.title = request.request_id;
+    rowTitle.append(title, short);
+    button.setAttribute("aria-label", request.tool + " from " + request.actor + ", request " + request.request_id.slice(0, 8));
     const actor = document.createElement("span");
     actor.textContent = request.actor + " · " + (request.unreadable ? "Arguments unavailable" : request.can_approve ? "Ready for review" : "Blocked by policy");
     if (!request.can_approve) actor.className = "blocked";
     const expiry = document.createElement("span");
     expiry.textContent = "Expires " + request.expires_at_utc;
-    button.append(title, actor, expiry);
+    button.append(rowTitle, actor, expiry);
     button.addEventListener("click", () => { chosen = request.request_id; renderQueue(); renderDetail(); });
     el.queue.append(button);
   }
