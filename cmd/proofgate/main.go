@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/fenil210/security-OS/internal/checkpoint"
+	"github.com/fenil210/security-OS/internal/console"
 	"github.com/fenil210/security-OS/internal/evidence"
 	"github.com/fenil210/security-OS/internal/gateway"
 	"github.com/fenil210/security-OS/internal/mcpadapter"
@@ -180,6 +181,7 @@ func serve(args []string) error {
 	ledger := flags.String("ledger", "proofgate.ndjson", "ledger file")
 	cfgPath := flags.String("config", "proofgate.json", "operator configuration")
 	addr := flags.String("listen", "127.0.0.1:8080", "loopback listen address")
+	operatorUI := flags.Bool("operator-ui", false, "enable the local approval console")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -239,6 +241,9 @@ func serve(args []string) error {
 	h, err := g.Handler(c)
 	if err != nil {
 		return err
+	}
+	if *operatorUI {
+		h = console.Wrap(h)
 	}
 	l, err := net.Listen("tcp", *addr)
 	if err != nil {

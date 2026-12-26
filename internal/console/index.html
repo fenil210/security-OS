@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Proofgate / Operator</title>
+<link rel="stylesheet" href="/operator/console.css">
+<script src="/operator/console.js" defer></script>
+</head>
+<body>
+<header class="top"><div class="wordmark"><span class="mark" aria-hidden="true">P</span><span>Proofgate <span class="submark">/ Operator</span></span></div><span class="badge"><span class="dot"></span>Local session</span></header>
+<main>
+<section id="locked" class="locked" aria-labelledby="unlock-title">
+<div class="eyebrow">Operator access</div>
+<h1 id="unlock-title">Review agent requests.</h1>
+<p>Inspect the exact arguments an agent wants to use before granting permission. Approval is not execution.</p>
+<form id="unlock-form">
+<label for="token">Operator token</label>
+<div class="unlock-input"><input id="token" type="password" required minlength="32" maxlength="4096" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste PG_ADMIN or your operator token"><button type="submit" id="unlock">Unlock inbox</button></div>
+</form>
+<p class="small">The token stays in this tab's memory. Reloading or locking clears it. Do not use an agent's token.</p>
+</section>
+<section id="workspace" hidden aria-labelledby="workspace-title">
+<div class="workspace-head"><div><div class="eyebrow">Operator / Requests</div><h1 id="workspace-title">Approval inbox</h1><p>Review exact requests, then approve or reject them individually.</p></div><div class="head-actions"><button id="refresh" class="secondary">Refresh</button><button id="lock" class="secondary">Lock</button></div></div>
+<div class="split">
+<aside aria-label="Pending requests"><div class="section-head"><h2>Pending</h2><span class="count" id="count">0</span></div><div id="queue" class="queue"></div></aside>
+<section id="review" class="review" aria-label="Request details"><div class="empty" id="empty-detail"><h2>No request selected</h2><p>Select a pending request to review it.</p></div>
+<div id="detail" hidden>
+<div class="review-top"><div><div class="eyebrow">Review request</div><h2 id="tool"></h2></div><span id="state" class="status-badge"></span></div>
+<dl class="metadata"><div><dt>Requested by</dt><dd id="actor"></dd></div><div><dt>Expires (UTC)</dt><dd id="expiry"></dd></div><div class="wide"><dt>Destination</dt><dd id="target" class="mono"></dd></div></dl>
+<div class="field-title"><h3>Exact arguments</h3><span class="label">JSON / read only</span></div>
+<pre id="arguments" tabindex="0" aria-label="Exact proposed arguments"></pre>
+<details class="digests"><summary>Review digests and request ID</summary><dl><div><dt>Request ID</dt><dd id="request-id" class="mono"></dd></div><div><dt>Arguments SHA-256</dt><dd id="args-hash" class="mono"></dd></div><div><dt>Policy SHA-256</dt><dd id="policy-hash" class="mono"></dd></div></dl></details>
+<p id="warning" class="warning" hidden></p>
+<div class="decision-actions"><button id="reject" class="secondary">Reject</button><button id="approve">Approve exact request</button></div>
+<p class="small">The gateway checks these digests again when you confirm. The request must still be eligible when the agent invokes it.</p>
+</div></section></div>
+</section>
+<div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+</main>
+<dialog id="decision-dialog" aria-labelledby="decision-title"><form id="decision-form"><div class="eyebrow">Confirm decision</div><h2 id="decision-title"></h2><p id="decision-copy"></p><label for="confirmation" id="confirmation-label"></label><input id="confirmation" type="text" required autocomplete="off" autocapitalize="off" spellcheck="false"><div class="decision-actions"><button type="button" class="secondary" id="cancel">Cancel</button><button id="confirm" type="submit" disabled>Confirm decision</button></div></form></dialog>
+<footer>Local gateway. No account, external services or analytics. Inspect the saved ledger separately for evidence.</footer>
+</body>
+</html>
