@@ -86,6 +86,8 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 	}
 	lostPolicy := policy(target.URL + "/effect?lost=1")
 	lostPolicy.ReceiptPublicKey = base64.StdEncoding.EncodeToString(pub)
+	lostPolicy.Actors = []string{"alice"}
+	lostPolicy.Description = "Write to the synthetic target and lose the reply."
 	g, err := gateway.New(store, map[string]gateway.Policy{"write": policy(target.URL + "/effect"), "lost": lostPolicy}, gateway.Options{RequestKey: bytes.Repeat([]byte{5}, 32), TargetTokens: map[string]string{"TEST_TARGET": targetToken}})
 	if err != nil {
 		t.Fatal(err)
@@ -120,11 +122,11 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 3 {
+	if len(tools.Tools) != 4 {
 		t.Fatalf("agent exposed unexpected tools: %+v", tools.Tools)
 	}
 	for _, tool := range tools.Tools {
-		if tool.Name != "proofgate_invoke" && tool.Name != "proofgate_status" && tool.Name != "proofgate_request" {
+		if tool.Name != "proofgate_invoke" && tool.Name != "proofgate_status" && tool.Name != "proofgate_request" && tool.Name != "proofgate_tools" {
 			t.Fatalf("agent exposed privileged tool: %s", tool.Name)
 		}
 	}
@@ -138,6 +140,37 @@ func TestOfficialMCPClientApprovalAndReadOnlyStatus(t *testing.T) {
 			t.Fatalf("tool %s error=%v want %v: %v", name, r.IsError, wantError, r.Content)
 		}
 		return r
+	}
+	// Discover authenticated actor-specific entries through the actual SDK.
+	for _, tc := range []struct {
+		session  *mcp.ClientSession
+		expected []string
+	}{{a, []string{"lost", "write"}}, {b, []string{"write"}}} {
+		result := call(tc.session, "proofgate_tools", struct{}{}, false)
+		raw, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var catalog gateway.ToolCatalog
+		if err := json.Unmarshal(raw, &catalog); err != nil {
+			t.Fatal(err)
+		}
+		if !catalog.RequestsEnabled || len(catalog.Tools) != len(tc.expected) {
+			t.Fatalf("catalog mismatch: %+v", catalog)
+		}
+		for i, entry := range catalog.Tools {
+			if entry.Name != tc.expected[i] || entry.MaxTTLSeconds != 3600 || entry.MaxArgumentBytes != 4096 {
+				t.Fatalf("unexpected entry: %+v", entry)
+			}
+		}
+		for _, secret := range []string{targetToken, target.URL, "TEST_TARGET", base64.StdEncoding.EncodeToString(pub)} {
+			if bytes.Contains(raw, []byte(secret)) {
+				t.Fatal("catalog exposed operator configuration")
+			}
+		}
+	}
+	if got := ledger.Snapshot(); len(got) != 0 {
+		t.Fatal("catalog caused a target effect")
 	}
 	// Markup in the exact approved string catches accidental HTML escaping
 	// or object reserialization between MCP and the HTTP authorization boundary.
