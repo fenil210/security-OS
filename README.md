@@ -52,6 +52,17 @@ python3 scripts/e2e.py ./proofgate --report-dir demo-output
 
 Open `demo-output/inspection.html`. The output directory must not exist.
 
+## Try independent target reconciliation
+
+The repository includes a deliberately small, loopback-only counter target in Go. Its effect and target-signed receipt are saved together in a synced local record. It uses a separate read credential for receipt retrieval, so the gateway cannot fetch or approve its own evidence.
+
+```sh
+go build -o receipt-target ./examples/receipt-target
+python3 scripts/receipt_demo.py ./proofgate ./receipt-target --report-dir receipt-demo
+```
+
+The test starts both executable processes with separate synthetic identities, approves an increment of 7, drops the HTTP reply after the target commits, and sees the gateway report `unknown`. It kills and restarts the actual target on the same port, retrieves the original signed evidence from disk, checks the evidence hash, and runs the actual operator reconciliation command (first cancelled, then explicitly confirmed). The target still has one effect record and the gateway reports `reconciled_applied`. Open `receipt-demo/inspection.html` and compare its target evidence digest with `receipt-demo/target-evidence.json`. This is a reference integration, not a production counter service. Its own operation-ID deduplication is separate from the non-idempotent crash witness in the main assurance test.
+
 ## Use your own tool
 
 Create a local operator configuration `proofgate.json`. Targets are fixed in this file, not supplied by agents. The local release supports up to 32 named tool policies; keep descriptions under 256 bytes and never include secrets. Descriptions are part of the policy digest, so a change invalidates unused grants under the old policy. This example expects a tool listening on another local port and accepting POST requests with JSON bodies.
