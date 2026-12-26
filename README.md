@@ -32,7 +32,7 @@ go vet ./...
 go test -race ./...
 ```
 
-The witness fixture includes a negative control: with deduplication disabled, the same lost-reply retry observes two effects (`TestUnsafeFixtureExposesDuplicateEffects`, `TestLostReplyThenRetryShowsActualEffectCount/unsafe_negative_control` in `internal/testkit/witness`). That control proves the harness can see duplicates; it is fixture evidence, not a claim about your target. Proofgate's own guarantee is narrower: one reservation per grant, and `unknown` instead of automatic retry when the outcome is ambiguous.
+The witness fixture includes a negative control: with deduplication disabled, the same lost-reply retry observes two effects (`TestUnsafeFixtureExposesDuplicateEffects`, `TestLostReplyThenRetryShowsActualEffectCount/unsafe_negative_control` in `internal/testkit/witness`). That control proves the witness can see duplicates; it is fixture evidence, not a claim about your target. The executable negative-control test also runs the exact same 12-invoke client sequence against the real binary and a deliberately faulty forwarding fixture (test code only). The effect-count assertion must pass on the real gateway (one effect) and fail on the broken fixture (12 effects). Run `python3 scripts/negative_control.py ./proofgate`. No unsafe production mode is included. Proofgate's own guarantee is narrower: one reservation per grant, and `unknown` instead of automatic retry when the outcome is ambiguous.
 
 ## Build and release
 
