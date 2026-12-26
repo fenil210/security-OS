@@ -8,6 +8,8 @@ import (
 	"github.com/fenil210/security-OS/receipt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -262,6 +264,36 @@ func (g *Gateway) Handler(c Credentials) (http.Handler, error) {
 		}{state})
 	})
 
+	m.HandleFunc("GET /v1/unknowns", func(w http.ResponseWriter, r *http.Request) {
+		if !admin(r) {
+			unauthorized(w)
+			return
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query) > 1 {
+			http.Error(w, "invalid cursor", 400)
+			return
+		}
+		var after uint64
+		if len(query) > 0 {
+			vals, ok := query["after"]
+			if !ok || len(vals) != 1 {
+				http.Error(w, "invalid cursor", 400)
+				return
+			}
+			after, err = strconv.ParseUint(vals[0], 10, 64)
+			if err != nil {
+				http.Error(w, "invalid cursor", 400)
+				return
+			}
+		}
+		result, err := g.Unknowns(after)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		write(w, result)
+	})
 	m.HandleFunc("POST /v1/reconcile", func(w http.ResponseWriter, r *http.Request) {
 		if !admin(r) {
 			unauthorized(w)

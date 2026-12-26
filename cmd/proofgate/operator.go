@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ func operatorCommand(command string, args []string) error {
 	base := flags.String("gateway", "http://127.0.0.1:8080", "running loopback gateway origin")
 	id := flags.String("request-id", "", "request identifier")
 	receiptPath := flags.String("receipt", "", "target-signed receipt JSON file")
+	after := flags.Uint64("after", 0, "unknown list cursor")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -84,6 +86,13 @@ func operatorCommand(command string, args []string) error {
 			return errors.New("decision cancelled")
 		}
 		return nil
+	}
+	if command == "unknowns" {
+		var page gateway.UnknownPage
+		if err = request("GET", "/v1/unknowns?after="+strconv.FormatUint(*after, 10), nil, &page); err != nil {
+			return err
+		}
+		return output(page)
 	}
 	if command == "reconcile" {
 		if *receiptPath == "" {

@@ -391,6 +391,9 @@ func TestRevokedReceiptKeyCannotReconcileHistoricalReservation(t *testing.T) {
 	if _, err = g.Reconcile(receipts[1]); !errors.Is(err, ErrDenied) {
 		t.Fatalf("revoked signer accepted: %v", err)
 	}
+	if p, err := g.Unknowns(0); err != nil || len(p.Operations) != 1 || p.Operations[0].ReceiptStatus != ReceiptSignerRevoked {
+		t.Fatalf("revoked unknown view: %+v %v", p, err)
+	}
 	if st, err := g.Status("alice", grants[1]); err != nil || st.State != Unknown {
 		t.Fatalf("unknown changed: %+v %v", st, err)
 	}

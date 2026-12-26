@@ -38,7 +38,7 @@ A disconnected HTTP response is not proof of failure. A process crash between do
 - The operator owns the target and grants; the test runner uses disposable synthetic identities and endpoints.
 - The gateway and witness may be independently configured, but share no privileged user credentials. Witness records are scoped to one run, isolated across parallel scenarios.
 - Trust the storage durability actually implemented, not an in-memory flag or buffered write. Process-kill recovery tests should inspect persisted state after restart.
-- Transport security and OS sandboxing are deployment concerns; local loopback by default is not a multi-tenant security model.
+- Transport security and OS sandboxing are deployment concerns; local loopback is not a multi-tenant security model. The opt-in operator console rejects non-loopback Host and foreign browser origins, uses no persistent browser credentials, and still requires the same administrator bearer and exact digest checks. It does not provide TLS, browser isolation, or protection against a process that can access the operator token.
 - Evidence must not retain bearer tokens, raw arguments or raw responses in plaintext. Optional pending approvals use AES-GCM with a separate operator-held key and authenticated grant binding; ciphertext remains in the append-only ledger. Metadata and hashes may reveal guesses, and the key must not be accessible to the agent.
 - No production endpoints or external effects are needed for demos and CI.
 
@@ -65,5 +65,5 @@ For timing tests use deterministic barriers to place operations at the intended 
 
 ## Product roadmap
 
-Current implementation: agent-originated pending request with encrypted arguments and explicit operator review, or operator-defined tool policy -> opaque grant -> durable reservation -> HTTP dispatch -> acknowledged or unknown -> ledger inspection. The compiled executable test independently observes synthetic effects during concurrent repeats and after a SIGKILL between downstream commit and reply. Optional Ed25519 target receipts reconcile unknown outcomes under explicit operator review. No generic exactly-once guarantee.
-Next: reusable scenario packs, evidence export, an inspectable timeline and policy diffs. Advance only when the previous boundary is measured and verified. 
+Current implementation: actor-scoped MCP discovery, local operator console, agent-originated pending request with encrypted arguments and explicit operator review, or operator-defined tool policy -> opaque grant -> durable reservation -> HTTP dispatch -> acknowledged or unknown -> ledger inspection. The compiled executable test independently observes synthetic effects during concurrent repeats and after a SIGKILL between downstream commit and reply. Optional Ed25519 target receipts reconcile unknown outcomes under explicit operator review; historical signer revocation blocks new reconciliation. The admin-only live unknown-outcomes view contains historical digests and status, not raw arguments or credentials, and does not dispatch. Offline HTML/JSON inspection validates chain, state and encoding. No generic exactly-once guarantee.
+Next: reusable scenario packs, policy diffs and wider adapters. Advance only when the previous boundary is measured and verified. 

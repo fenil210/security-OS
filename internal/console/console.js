@@ -1,13 +1,20 @@
 "use strict";
 // No token persistence, HTML interpolation or external requests.
 const byID = (id) => document.getElementById(id);
-const el = Object.fromEntries(["locked","unlock-form","token","unlock","workspace","refresh","lock","queue","count","empty-detail","detail","tool","actor","expiry","target","state","arguments","request-id","args-hash","policy-hash","warning","approve","reject","notice","decision-dialog","decision-form","decision-title","decision-copy","confirmation-label","confirmation","cancel","confirm"].map(id => [id, byID(id)]));
+const el = Object.fromEntries(["locked","unlock-form","token","unlock","workspace","refresh","lock","queue","count","empty-detail","detail","tool","actor","expiry","target","state","arguments","request-id","args-hash","policy-hash","warning","approve","reject","notice","decision-dialog","decision-form","decision-title","decision-copy","confirmation-label","confirmation","cancel","confirm","workspace-title","workspace-description","workspace-eyebrow","approvals-tab","unknown-tab","approvals-panel","unknown-panel","unknown-count","unknown-queue","unknown-first","unknown-next","unknown-empty","unknown-detail","unknown-tool","unknown-actor","unknown-time","unknown-http","unknown-operation","unknown-grant","unknown-args","unknown-policy","receipt-panel","receipt-file","receipt-preview","receipt-name","receipt-json","receipt-evidence","receipt-error","reconcile","unknown-blocked"].map(id => [id, byID(id)]));
 let token = "";
 let requests = [];
 let chosen = null;
 let decision = null;
 let busy = false;
 let generation = 0;
+let mode = "approvals";
+let unknownPage = {operations:[]};
+let unknownChosen = null;
+let unknownAfter = 0;
+let receiptRaw = "";
+let receiptParsed = null;
+let receiptGeneration = 0;
 function notice(message, error = false) {
   el.notice.textContent = message;
   el.notice.classList.toggle("error", error);
@@ -80,8 +87,11 @@ function setBusy(value) {
   el.unlock.disabled = value;
   el.confirm.disabled = value || !decision || el.confirmation.value !== decision.action;
   el.cancel.disabled = value;
+  el["approvals-tab"].disabled = value;
+  el["unknown-tab"].disabled = value;
   renderQueue();
   renderDetail();
+  renderUnknown();
 }
 function lock() {
   generation++;
@@ -89,6 +99,11 @@ function lock() {
   requests = [];
   chosen = null;
   decision = null;
+  unknownPage = {operations:[]};
+  unknownChosen = null;
+  unknownAfter = 0;
+  clearReceipt();
+  setMode("approvals");
   el["decision-dialog"].close();
   el.confirmation.value = "";
   el.token.value = "";
@@ -98,12 +113,12 @@ function lock() {
   notice("");
   el.token.focus();
 }
-async function request(path, body) {
+async function request(path, body, raw = false) {
   let response;
   try { response = await fetch(path, {
     method: body ? "POST" : "GET",
     headers: { Authorization: "Bearer " + token, ...(body ? {"Content-Type":"application/json"} : {}) },
-    body: body ? JSON.stringify(body) : undefined,
+    body: body ? (raw ? body : JSON.stringify(body)) : undefined,
     credentials:"omit", cache:"no-store", redirect:"error", signal:AbortSignal.timeout(15000)
   }); } catch { throw new Error("No definitive gateway response."); }
   if (!response.ok) {
@@ -113,34 +128,191 @@ async function request(path, body) {
   }
   try { return await response.json(); } catch { throw new Error("Invalid gateway response."); }
 }
-async function refresh(unlocking = false) {
+function setMode(next) {
+  mode = next;
+  const approvals = mode === "approvals";
+  el["approvals-panel"].hidden = !approvals;
+  el["unknown-panel"].hidden = approvals;
+  el["approvals-tab"].classList.toggle("active", approvals);
+  el["unknown-tab"].classList.toggle("active", !approvals);
+  el["approvals-tab"].setAttribute("aria-pressed", String(approvals));
+  el["unknown-tab"].setAttribute("aria-pressed", String(!approvals));
+  el["workspace-title"].textContent = approvals ? "Approval inbox" : "Unknown outcomes";
+  el["workspace-eyebrow"].textContent=approvals?"Operator / Approvals":"Operator / Outcomes";
+  el["workspace-description"].textContent = approvals ?
+    "Review exact requests, then approve or reject them individually." :
+    "Inspect unresolved dispatch attempts and independently obtained target receipts.";
+}
+function clearReceipt(resetInput=true) {
+  receiptGeneration++;
+  receiptRaw = "";
+  receiptParsed = null;
+  if(resetInput) el["receipt-file"].value = "";
+  el["receipt-json"].textContent = "";
+  el["receipt-name"].textContent = "";
+  el["receipt-evidence"].textContent = "";
+  el["receipt-preview"].hidden = true;
+  el["receipt-error"].hidden = true;
+  el["receipt-error"].textContent = "";
+  el.reconcile.disabled = true;
+}
+function selectUnknown(seq) {
+  unknownChosen = seq;
+  clearReceipt();
+  renderUnknown();
+}
+function renderUnknown() {
+  const selected = unknownPage.operations.find(r => r.sequence === unknownChosen);
+  el["unknown-queue"].replaceChildren();
+  el["unknown-count"].textContent = String(unknownPage.operations.length);
+  el["unknown-first"].hidden = unknownAfter === 0;
+  el["unknown-first"].disabled = busy;
+  el["unknown-next"].hidden = !unknownPage.next_after;
+  el["unknown-next"].disabled = busy;
+  if (!unknownPage.operations.length) {
+    const empty=document.createElement("div");
+    empty.className="empty";
+    empty.textContent="No unresolved outcomes on this page.";
+    el["unknown-queue"].append(empty);
+  }
+  for (const item of unknownPage.operations) {
+    const button=document.createElement("button");
+    button.type="button";
+    button.className="request"+(item.sequence===unknownChosen?" selected":"");
+    button.setAttribute("aria-pressed",String(item.sequence===unknownChosen));
+    button.setAttribute("aria-label", item.tool+" unknown outcome, record "+item.sequence);
+    button.disabled=busy;
+    const top=document.createElement("div");top.className="request-title";
+    const title=document.createElement("strong");title.textContent=item.tool;
+    const id=document.createElement("span");id.className="request-key";id.textContent="#"+item.sequence;
+    top.append(title,id);
+    const actor=document.createElement("span");actor.className="blocked";
+    actor.textContent=item.actor+" · "+(item.receipt_status==="required"?"Receipt required":item.receipt_status==="signer_revoked"?"Signer revoked":"No signer configured");
+    const time=document.createElement("span");time.textContent=item.recorded_at_utc;
+    button.append(top,actor,time);
+    button.addEventListener("click",()=>selectUnknown(item.sequence));
+    el["unknown-queue"].append(button);
+  }
+  el["unknown-detail"].hidden=!selected;
+  el["unknown-empty"].hidden=!!selected;
+  if(!selected){
+    for(const id of ["unknown-tool","unknown-actor","unknown-time","unknown-http","unknown-operation","unknown-grant","unknown-args","unknown-policy"]) el[id].textContent="";
+    el["receipt-panel"].hidden=true;
+    el["unknown-blocked"].hidden=true;
+    return;
+  }
+  el["unknown-tool"].textContent=selected.tool;
+  el["unknown-actor"].textContent=selected.actor;
+  el["unknown-time"].textContent=selected.recorded_at_utc;
+  el["unknown-http"].textContent=selected.http_status || "No response status";
+  el["unknown-operation"].textContent=selected.operation_id || "No receipt correlation configured";
+  el["unknown-grant"].textContent=selected.grant_sha256;
+  el["unknown-args"].textContent=selected.args_sha256;
+  el["unknown-policy"].textContent=selected.policy_sha256;
+  const can=selected.receipt_status==="required";
+  el["receipt-panel"].hidden=!can;
+  el["unknown-blocked"].hidden=can;
+  el["unknown-blocked"].textContent=selected.receipt_status==="signer_revoked"?
+    "The historical signer was revoked. Proofgate cannot accept a new reconciliation from that key. Investigate with the target separately.":
+    "No signer was pinned for this reservation. Proofgate cannot reconcile it cryptographically. Investigate with the target separately.";
+  el["receipt-file"].disabled=busy;
+  el.reconcile.disabled=busy||!receiptRaw||!receiptParsed||!can;
+}
+async function refresh(after = 0, announce=false) {
   const run = generation;
   setBusy(true);
   notice("");
   try {
-    const values = await request("/v1/requests");
-    if (run !== generation) return;
-    if (!Array.isArray(values)) throw new Error("Invalid inbox response.");
-    requests = values;
-    if (!requests.some(r => r.request_id === chosen)) chosen = requests[0]?.request_id || null;
-    el.locked.hidden = true;
-    el.workspace.hidden = false;
-    if (!unlocking) notice("Inbox refreshed.");
-  } catch (error) {
-    if (run !== generation) return;
-    if (unlocking || error.status === 401) lock();
-    notice(error.message, true);
-  } finally { if (run === generation) setBusy(false); }
+    if(mode==="approvals"){
+      const values=await request("/v1/requests");
+      if(run!==generation)return;
+      if(!Array.isArray(values))throw new Error("Invalid inbox response.");
+      requests=values;
+      if(!requests.some(r=>r.request_id===chosen))chosen=requests[0]?.request_id||null;
+    }else{
+      const page=await request("/v1/unknowns?after="+after);
+      if(run!==generation)return;
+      if(!Array.isArray(page.operations))throw new Error("Invalid unknown outcomes response.");
+      unknownPage=page;unknownAfter=after;
+      if(!page.operations.some(r=>r.sequence===unknownChosen))unknownChosen=page.operations[0]?.sequence||null;
+      clearReceipt();
+    }
+    if(announce) notice("View refreshed.");
+  }catch(error){
+    if(run!==generation)return;
+    if(error.status===401)lock();
+    if(mode==="approvals"&&error.status===503){
+      requests=[];chosen=null;
+      notice("Approval inbox unavailable. Check the request encryption key; unknown outcomes remain available.",true);
+    }else notice(error.message,true);
+  }finally{if(run===generation)setBusy(false);}
 }
-el["unlock-form"].addEventListener("submit", event => {
+el["unlock-form"].addEventListener("submit",async event=>{
   event.preventDefault();
-  if (busy) return;
-  token = el.token.value;
-  el.token.value = "";
-  refresh(true);
+  if(busy)return;
+  token=el.token.value;el.token.value="";
+  const run=generation;setBusy(true);notice("");
+  try {
+    // Unlike the encrypted proposal inbox, this authenticated read remains
+    // usable when an operator runs a gateway without a request key.
+    const page=await request("/v1/unknowns");
+    if(run!==generation)return;
+    if(!Array.isArray(page.operations))throw new Error("Invalid operator response.");
+    unknownPage=page;
+    el.locked.hidden=true;el.workspace.hidden=false;
+    setMode("approvals");
+    await refresh();
+  }catch(error){
+    if(run!==generation)return;
+    lock();notice(error.message,true);
+  }finally{if(run===generation)setBusy(false);}
 });
-el.refresh.addEventListener("click", () => { if (!busy) refresh(); });
-el.lock.addEventListener("click", lock);
+el.refresh.addEventListener("click",()=>{if(!busy)refresh(0,true);});
+el.lock.addEventListener("click",lock);
+el["approvals-tab"].addEventListener("click",()=>{if(!busy){setMode("approvals");refresh();}});
+el["unknown-tab"].addEventListener("click",()=>{if(!busy){setMode("unknowns");refresh();}});
+el["unknown-next"].addEventListener("click",()=>{if(!busy&&unknownPage.next_after)refresh(unknownPage.next_after);});
+el["unknown-first"].addEventListener("click",()=>{if(!busy)refresh();});
+el["receipt-file"].addEventListener("change",async()=>{
+  const selected=unknownPage.operations.find(r=>r.sequence===unknownChosen);
+  const file=el["receipt-file"].files[0];
+  clearReceipt(false);
+  const version=receiptGeneration;
+  if(!selected||!file)return;
+  try{
+    if(file.size>32768)throw new Error("Receipt exceeds 32 KiB.");
+    const raw=new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
+    if(version!==receiptGeneration)return;
+    const parsed=JSON.parse(raw);
+    const s=parsed.statement;
+    if(!s||typeof parsed.signature!=="string"||s.operation_id!==selected.operation_id||
+       s.args_sha256!==selected.args_sha256||s.policy_sha256!==selected.policy_sha256||
+       !["applied","not_applied"].includes(s.outcome)||typeof s.evidence_sha256!=="string"||!/^([a-f0-9]{64})$/.test(s.evidence_sha256)){
+      throw new Error("Receipt does not match this historical reservation.");
+    }
+    receiptRaw=raw;receiptParsed=parsed;
+    el["receipt-json"].textContent=raw;
+    el["receipt-name"].textContent=file.name;
+    el["receipt-evidence"].textContent="Target evidence SHA-256: "+s.evidence_sha256;
+    el["receipt-preview"].hidden=false;
+    el.reconcile.disabled=busy;
+  }catch(error){
+    if(version!==receiptGeneration)return;
+    el["receipt-file"].value="";
+    el["receipt-error"].textContent=error.message || "Invalid receipt file.";
+    el["receipt-error"].hidden=false;
+  }
+});
+el.reconcile.addEventListener("click",()=>{
+  const selected=unknownPage.operations.find(r=>r.sequence===unknownChosen);
+  if(busy||!selected||!receiptRaw||!receiptParsed||selected.receipt_status!=="required")return;
+  decision={action:"reconcile",raw:receiptRaw,sequence:selected.sequence,outcome:receiptParsed.statement.outcome};
+  el["decision-title"].textContent="Accept this signed receipt?";
+  el["decision-copy"].textContent="The target claims "+decision.outcome+". Confirm only after checking the independently obtained evidence. This cannot dispatch the tool.";
+  el["confirmation-label"].textContent='Type "reconcile" to confirm';
+  el.confirmation.value="";el.confirm.disabled=true;
+  el["decision-dialog"].showModal();el.confirmation.focus();
+});
 function beginDecision(action) {
   const selected = requests.find(r => r.request_id === chosen);
   if (busy || !selected || Date.parse(selected.expires_at_utc) <= Date.now() ||
@@ -169,14 +341,25 @@ el["decision-form"].addEventListener("submit", async event => {
   const snapshot = decision;
   setBusy(true);
   try {
-    const result = await request("/v1/decide", {request_id:snapshot.request_id,args_sha256:snapshot.args_sha256,policy_sha256:snapshot.policy_sha256,decision:snapshot.action});
-    if (run !== generation) return;
-    const expected = snapshot.action === "approve" ? "available" : "rejected";
-    if (result.state !== expected) throw new Error("Decision response was not definitive.");
-    el["decision-dialog"].close();
-    requests = requests.filter(r => r.request_id !== snapshot.request_id);
-    chosen = requests[0]?.request_id || null;
-    notice(snapshot.action === "approve" ? "Approved. No tool was executed by this console." : "Request rejected.");
+    if(snapshot.action==="reconcile"){
+      const result=await request("/v1/reconcile",snapshot.raw,true);
+      if(run!==generation)return;
+      if(result.state!=="reconciled_"+snapshot.outcome)throw new Error("Reconciliation response was not definitive.");
+      el["decision-dialog"].close();
+      unknownPage.operations=unknownPage.operations.filter(r=>r.sequence!==snapshot.sequence);
+      unknownChosen=unknownPage.operations[0]?.sequence||null;
+      clearReceipt();
+      notice("Signed statement accepted. No tool was executed by this console.");
+    }else{
+      const result = await request("/v1/decide", {request_id:snapshot.request_id,args_sha256:snapshot.args_sha256,policy_sha256:snapshot.policy_sha256,decision:snapshot.action});
+      if (run !== generation) return;
+      const expected = snapshot.action === "approve" ? "available" : "rejected";
+      if (result.state !== expected) throw new Error("Decision response was not definitive.");
+      el["decision-dialog"].close();
+      requests = requests.filter(r => r.request_id !== snapshot.request_id);
+      chosen = requests[0]?.request_id || null;
+      notice(snapshot.action === "approve" ? "Approved. No tool was executed by this console." : "Request rejected.");
+    }
   } catch (error) {
     if (run !== generation) return;
     el["decision-dialog"].close();
