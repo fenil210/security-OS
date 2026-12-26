@@ -24,3 +24,6 @@ jobs:
       - run: python3 scripts/e2e.py ./proofgate
       - run: go build -o receipt-target ./examples/receipt-target
       - run: python3 scripts/receipt_demo.py ./proofgate ./receipt-target
+      - run: make release && make verify-release
+      - run: ./dist/proofgate-linux-amd64 version
+      - run: python3 scripts/receipt_demo.py ./dist/proofgate-linux-amd64 ./dist/receipt-target-linux-amd64
