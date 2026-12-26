@@ -8,3 +8,6 @@
 .view:hover:not(:disabled){background:#e9eeea;color:var(--ink)}
 .page-controls{display:flex;gap:6px;flex-wrap:wrap;padding:12px}.page-controls button{font-size:12px;min-height:36px;padding:6px 10px}
 #receipt-panel>h3{margin-bottom:8px}#receipt-panel>p{margin-top:6px}#receipt-preview{margin-top:12px}#receipt-file{font-size:13px}#unknown-blocked{margin-top:16px}
+
+#receipt-name,#receipt-evidence{overflow-wrap:anywhere}
+#receipt-file::file-selector-button{font:600 12px/1.4 system-ui;color:var(--ink);padding:5px 8px;border:1px solid var(--line);border-radius:4px;background:#f3f4ef;margin-right:10px;cursor:pointer}

@@ -1,7 +1,7 @@
 "use strict";
 // No token persistence, HTML interpolation or external requests.
 const byID = (id) => document.getElementById(id);
-const el = Object.fromEntries(["locked","unlock-form","token","unlock","workspace","refresh","lock","queue","count","empty-detail","detail","tool","actor","expiry","target","state","arguments","request-id","args-hash","policy-hash","warning","approve","reject","notice","decision-dialog","decision-form","decision-title","decision-copy","confirmation-label","confirmation","cancel","confirm","workspace-title","workspace-description","approvals-tab","unknown-tab","approvals-panel","unknown-panel","unknown-count","unknown-queue","unknown-first","unknown-next","unknown-empty","unknown-detail","unknown-tool","unknown-actor","unknown-time","unknown-http","unknown-operation","unknown-grant","unknown-args","unknown-policy","receipt-panel","receipt-file","receipt-preview","receipt-name","receipt-json","receipt-evidence","receipt-error","reconcile","unknown-blocked"].map(id => [id, byID(id)]));
+const el = Object.fromEntries(["locked","unlock-form","token","unlock","workspace","refresh","lock","queue","count","empty-detail","detail","tool","actor","expiry","target","state","arguments","request-id","args-hash","policy-hash","warning","approve","reject","notice","decision-dialog","decision-form","decision-title","decision-copy","confirmation-label","confirmation","cancel","confirm","workspace-title","workspace-description","workspace-eyebrow","approvals-tab","unknown-tab","approvals-panel","unknown-panel","unknown-count","unknown-queue","unknown-first","unknown-next","unknown-empty","unknown-detail","unknown-tool","unknown-actor","unknown-time","unknown-http","unknown-operation","unknown-grant","unknown-args","unknown-policy","receipt-panel","receipt-file","receipt-preview","receipt-name","receipt-json","receipt-evidence","receipt-error","reconcile","unknown-blocked"].map(id => [id, byID(id)]));
 let token = "";
 let requests = [];
 let chosen = null;
@@ -138,15 +138,16 @@ function setMode(next) {
   el["approvals-tab"].setAttribute("aria-pressed", String(approvals));
   el["unknown-tab"].setAttribute("aria-pressed", String(!approvals));
   el["workspace-title"].textContent = approvals ? "Approval inbox" : "Unknown outcomes";
+  el["workspace-eyebrow"].textContent=approvals?"Operator / Approvals":"Operator / Outcomes";
   el["workspace-description"].textContent = approvals ?
     "Review exact requests, then approve or reject them individually." :
     "Inspect unresolved dispatch attempts and independently obtained target receipts.";
 }
-function clearReceipt() {
+function clearReceipt(resetInput=true) {
   receiptGeneration++;
   receiptRaw = "";
   receiptParsed = null;
-  el["receipt-file"].value = "";
+  if(resetInput) el["receipt-file"].value = "";
   el["receipt-json"].textContent = "";
   el["receipt-name"].textContent = "";
   el["receipt-evidence"].textContent = "";
@@ -217,7 +218,7 @@ function renderUnknown() {
   el["receipt-file"].disabled=busy;
   el.reconcile.disabled=busy||!receiptRaw||!receiptParsed||!can;
 }
-async function refresh(after = 0) {
+async function refresh(after = 0, announce=false) {
   const run = generation;
   setBusy(true);
   notice("");
@@ -236,7 +237,7 @@ async function refresh(after = 0) {
       if(!page.operations.some(r=>r.sequence===unknownChosen))unknownChosen=page.operations[0]?.sequence||null;
       clearReceipt();
     }
-    notice("View refreshed.");
+    if(announce) notice("View refreshed.");
   }catch(error){
     if(run!==generation)return;
     if(error.status===401)lock();
@@ -266,7 +267,7 @@ el["unlock-form"].addEventListener("submit",async event=>{
     lock();notice(error.message,true);
   }finally{if(run===generation)setBusy(false);}
 });
-el.refresh.addEventListener("click",()=>{if(!busy)refresh();});
+el.refresh.addEventListener("click",()=>{if(!busy)refresh(0,true);});
 el.lock.addEventListener("click",lock);
 el["approvals-tab"].addEventListener("click",()=>{if(!busy){setMode("approvals");refresh();}});
 el["unknown-tab"].addEventListener("click",()=>{if(!busy){setMode("unknowns");refresh();}});
@@ -275,7 +276,7 @@ el["unknown-first"].addEventListener("click",()=>{if(!busy)refresh();});
 el["receipt-file"].addEventListener("change",async()=>{
   const selected=unknownPage.operations.find(r=>r.sequence===unknownChosen);
   const file=el["receipt-file"].files[0];
-  clearReceipt();
+  clearReceipt(false);
   const version=receiptGeneration;
   if(!selected||!file)return;
   try{
@@ -297,6 +298,7 @@ el["receipt-file"].addEventListener("change",async()=>{
     el.reconcile.disabled=busy;
   }catch(error){
     if(version!==receiptGeneration)return;
+    el["receipt-file"].value="";
     el["receipt-error"].textContent=error.message || "Invalid receipt file.";
     el["receipt-error"].hidden=false;
   }

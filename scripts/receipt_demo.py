@@ -82,6 +82,10 @@ def reconcile_browser(origin, admin, agent, token, receipt_path, signed, screens
             if screenshot:
                 screenshot.parent.mkdir(parents=True,exist_ok=True)
                 page.screenshot(path=str(screenshot),full_page=True)
+                page.set_viewport_size({"width":390,"height":844})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.screenshot(path=str(screenshot.with_name(screenshot.stem+"-mobile.png")),full_page=True)
+                page.set_viewport_size({"width":1280,"height":900})
             page.get_by_role("button",name="Review receipt").click()
             expect(page.get_by_role("button",name="Confirm decision")).to_be_disabled()
             page.get_by_role("button",name="Cancel",exact=True).click()

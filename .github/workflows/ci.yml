@@ -43,5 +43,6 @@ jobs:
             console-desktop.png
             console-desktop-mobile.png
             console-unknown.png
+            console-unknown-mobile.png
           if-no-files-found: error
           retention-days: 7
