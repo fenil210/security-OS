@@ -9,6 +9,7 @@ test:
 e2e: build
 	PROOFGATE_TEST_BINARY="$(CURDIR)/proofgate" go test -count=1 ./internal/mcpadapter -run TestOfficialMCPClientApprovalAndReadOnlyStatus
 	python3 scripts/e2e.py ./proofgate
+	python3 scripts/negative_control.py ./proofgate
 	python3 scripts/receipt_demo.py ./proofgate ./receipt-target
 check: test e2e
 # Linux reference builds; arm64 is cross-compiled, not runtime-tested by amd64 CI.
