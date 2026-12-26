@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -30,9 +31,30 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: proofgate serve|mcp|requests|approve|reject|reconcile|inspect|report|anchor|verify-anchor")
+		return errors.New("usage: proofgate serve|mcp|requests|approve|reject|reconcile|inspect|report|anchor|verify-anchor|version")
 	}
 	switch args[0] {
+	case "version":
+		if len(args) != 1 {
+			return errors.New("version takes no arguments")
+		}
+		version := "(devel)"
+		revision, modified := "unknown", "unknown"
+		if info, ok := debug.ReadBuildInfo(); ok {
+			if info.Main.Version != "" {
+				version = info.Main.Version
+			}
+			for _, setting := range info.Settings {
+				switch setting.Key {
+				case "vcs.revision":
+					revision = setting.Value
+				case "vcs.modified":
+					modified = setting.Value
+				}
+			}
+		}
+		fmt.Printf("proofgate %s revision=%s modified=%s\n", version, revision, modified)
+		return nil
 	case "serve":
 		return serve(args[1:])
 	case "requests", "approve", "reject", "reconcile":

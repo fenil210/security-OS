@@ -32,6 +32,19 @@ go vet ./...
 go test -race ./...
 ```
 
+The witness fixture includes a negative control: with deduplication disabled, the same lost-reply retry observes two effects (`TestUnsafeFixtureExposesDuplicateEffects`, `TestLostReplyThenRetryShowsActualEffectCount/unsafe_negative_control` in `internal/testkit/witness`). That control proves the harness can see duplicates; it is fixture evidence, not a claim about your target. Proofgate's own guarantee is narrower: one reservation per grant, and `unknown` instead of automatic retry when the outcome is ambiguous.
+
+## Build and release
+
+```sh
+make check          # module verification, vet, race tests, compiled SDK and both process demos
+make release        # Linux amd64/arm64 gateway and example target binaries + SHA256SUMS
+make verify-release
+./dist/proofgate-linux-amd64 version
+```
+
+Linux is the tested reference platform. CI builds both amd64 and arm64 and checks their SHA-256 digests; only amd64 is executed in CI. The local ledger relies on filesystem locking and sync semantics, so other platforms require runtime validation. The version command reports embedded module version and source revision when available. Release packaging does not publish a tag or external asset.
+
 ## Inspect a run
 
 Stop the writing gateway and create an offline inspection report:

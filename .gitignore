@@ -1,5 +1,7 @@
 /proofgate
-/proofgate.json
-/*.ndjson
-/*-anchor.json
-__pycache__/
+/receipt-target
+/dist/
+/demo-output/
+/receipt-demo/
+*.ndjson
+*.key
